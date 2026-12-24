@@ -192,13 +192,20 @@ public class Test {
             ticket = []
             audio.read.return_value = b"ab"
             ready = threading.Event()
-            live = Live(lambda msg: (ticket.append(msg), ready.set()), audio, speaker=True)
+            class FixtureLive(Live):
+                async def stream(self, reader, writer):
+                    # The real camera publishes after claim. JVM startup and
+                    # the rejected pin must not age a preloaded frame.
+                    self.publish(b"fixture")
+                    await super().stream(reader, writer)
+
+            live = FixtureLive(lambda msg: (ticket.append(msg), ready.set()), audio, speaker=True)
+
             def serve():
                 # Match the board's selector loop when running TLS tests on Windows.
                 asyncio.run(live.serve("127.0.0.1"), loop_factory=asyncio.SelectorEventLoop)
             t = threading.Thread(target=serve, daemon=True)
             live.started = time.monotonic()
-            live.publish(b"fixture")
             t.start()
             try:
                 self.assertTrue(ready.wait(4))
@@ -209,7 +216,8 @@ public class Test {
                                          input=ticket[0]+"\n", text=True, capture_output=True, timeout=8)
                 self.assertEqual(process.returncode, 0, process.stderr[-600:])
                 audio.write.assert_called_once_with(b"\x01\x02")
-                t.join(2)
+                self.assertTrue(live.closed.wait(2))
+                t.join(6)  # Allow the Windows event loop to finish TLS teardown.
                 self.assertFalse(t.is_alive())
                 self.assertIsNone(live.latest)
             finally:
