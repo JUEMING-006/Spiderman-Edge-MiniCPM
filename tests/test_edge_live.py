@@ -194,7 +194,8 @@ public class Test {
             ready = threading.Event()
             live = Live(lambda msg: (ticket.append(msg), ready.set()), audio, speaker=True)
             def serve():
-                asyncio.run(live.serve("127.0.0.1"))
+                # Match the board's selector loop when running TLS tests on Windows.
+                asyncio.run(live.serve("127.0.0.1"), loop_factory=asyncio.SelectorEventLoop)
             t = threading.Thread(target=serve, daemon=True)
             live.started = time.monotonic()
             live.publish(b"fixture")

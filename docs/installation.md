@@ -2,6 +2,8 @@
 
 从[首页](../README.md)完成克隆、建虚拟环境和基础安装。下文用已激活的项目环境运行。Windows 未激活时，用 `.\.venv\Scripts\python.exe` 替换各条命令中的 `python`。
 
+在非中文 Windows 终端运行测试前，可执行 `$env:PYTHONUTF8 = "1"`，让 Python 按 UTF-8 处理中文输出。
+
 ## 本机合成演练
 
 ```sh
