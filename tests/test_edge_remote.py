@@ -121,6 +121,7 @@ class StandbyPhotoTests(unittest.TestCase):
         self.access.path.write_text(json.dumps(dict(
             version="edge-access-1", binding=self.access.binding,
             allowed=["回图", "连线", "喊话"], paused=[], privacy=False)), encoding="utf8")
+        self.access.path.chmod(0o600)
         m = self.monitor
         menus = []
         m.menu = menus.append
@@ -594,6 +595,7 @@ class AccessMigrationTests(unittest.TestCase):
 
     def write(self, data):
         self.access.path.write_text(json.dumps(data), encoding="utf8")
+        self.access.path.chmod(0o600)
 
     def test_v1_migration_keeps_paused_scope_and_turns_standby_off(self):
         self.write(dict(version="edge-access-1", binding=self.binding,

@@ -323,6 +323,7 @@ class EdgeAccessTests(unittest.TestCase):
         path.write_text(json.dumps(dict(
             version="edge-access-1", binding=self.access.binding,
             allowed=["回图", "连线", "喊话"], paused=["连线"], privacy=False)), encoding="utf8")
+        path.chmod(0o600)
         v1 = Access(self.home, self.config)
         self.assertTrue(v1.migrated)
         self.assertFalse(v1.policy.web or v1.policy.web_paused or v1.policy.web_enabled)
@@ -333,6 +334,7 @@ class EdgeAccessTests(unittest.TestCase):
             version="edge-access-2", binding=self.access.binding,
             allowed=list(FEATURES), paused=["喊话"], privacy=False,
             standby=True, standby_paused=True)), encoding="utf8")
+        path.chmod(0o600)
         v2 = Access(self.home, self.config)
         self.assertFalse(v2.migrated)
         self.assertEqual(v2.policy.allowed, FEATURES)
@@ -390,6 +392,7 @@ class EdgeAccessTests(unittest.TestCase):
         path.write_text(json.dumps(dict(
             version="edge-access-1", binding=self.access.binding,
             allowed=["回图", "连线", "喊话"], paused=["连线"], privacy=False)), encoding="utf8")
+        path.chmod(0o600)
         legacy = Access(self.home, self.config)
         self.assertTrue(legacy.migrated)
         self.assertFalse(legacy.policy.web_enabled)

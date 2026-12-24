@@ -11,7 +11,7 @@ The board handles camera access, NPU inference, local event history and the Feis
 Use Python 3.12–3.14 in a virtual environment, from the repository root.
 
 ```sh
-python -m pip install -r requirements.txt
+python -m pip install -r requirements-test.txt
 python -m spiderman demo
 python -m unittest discover -s tests -v
 ```

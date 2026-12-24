@@ -5,7 +5,7 @@
 ## 本机合成演练
 
 ```sh
-python -m pip install -r requirements-media.txt -r requirements-feishu.txt -r requirements-watch.txt
+python -m pip install -r requirements-test.txt -r requirements-media.txt -r requirements-feishu.txt -r requirements-watch.txt
 python -m spiderman.app.center
 ```
 

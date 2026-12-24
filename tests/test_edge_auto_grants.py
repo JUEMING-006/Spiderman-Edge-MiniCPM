@@ -37,6 +37,7 @@ class AutoGrantStoreTests(unittest.TestCase):
                   "recapture_paused": False, "voice_paused": False}
         store.path.write_text(json.dumps(dict(version="edge-auto-1",
                                               binding=store.binding, **legacy)), "utf-8")
+        store.path.chmod(0o600)
         loaded = AutoGrants(self.home, CONFIG)
         self.assertEqual(loaded.error, "")
         self.assertTrue(loaded.policy.capture and loaded.policy.feishu)

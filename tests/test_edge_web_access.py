@@ -176,6 +176,7 @@ class WebAccessStorageTests(unittest.TestCase):
 
     def write(self, data):
         self.access.path.write_text(json.dumps(data), encoding="utf8")
+        self.access.path.chmod(0o600)
 
     def text(self):
         return json.loads(self.access.path.read_text("utf8"))

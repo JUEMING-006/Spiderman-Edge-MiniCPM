@@ -44,7 +44,7 @@ python -m spiderman demo
 python -m pip check
 ```
 
-参赛快照在 Windows、Python 3.13、含可选主机依赖且可使用 JDK 与 OpenSSL 的环境发现 749 项，746 项通过，3 项因缺少锁定板端 SDK wheel、桌面烟火权重和 YOLOX 权重跳过。仓库不分发这些本机依赖。只安装基础依赖时跳过数量会不同。`python tools/verify_release.py` 要求干净提交，会检查归档、许可和离线示例。其自动生成的桌灯报告仅覆盖早期合成场景。
+参赛快照在 Windows、Python 3.13、含可选主机依赖且可使用 JDK 与 OpenSSL 的环境发现 749 项，746 项通过，3 项因缺少锁定板端 SDK wheel、桌面烟火权重和 YOLOX 权重跳过。仓库不分发这些本机依赖。完整测试发现需要 Pillow 和 websockets，最小测试环境请安装 `requirements-test.txt`，按可选依赖情况跳过部分用例。`python tools/verify_release.py` 要求干净提交，会检查归档、许可和离线示例。其自动生成的桌灯报告仅覆盖早期合成场景。
 
 ## 同一版本的真机复测方法
 
