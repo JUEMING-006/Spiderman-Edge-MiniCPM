@@ -1,0 +1,10 @@
+{
+  "version": "0.1",
+  "task_id": "marker-001",
+  "device_id": "desk-1",
+  "assignment_id": "assignment-001",
+  "command_id": "command-001",
+  "kind": "receipt",
+  "status": "succeeded",
+  "detail": "simulated indicator is on"
+}

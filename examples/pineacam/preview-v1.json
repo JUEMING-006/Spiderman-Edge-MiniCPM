@@ -1,0 +1,13 @@
+{
+  "version": "preview-v1",
+  "task_id": "abcdef0123456789abcdef0123456789",
+  "settings": {
+    "width": 640,
+    "warmup": 12,
+    "auto": true,
+    "exposure": 5000,
+    "gain": 2048,
+    "luma": 6,
+    "awb": true
+  }
+}

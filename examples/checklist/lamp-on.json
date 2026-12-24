@@ -1,0 +1,22 @@
+{
+  "version": "1",
+  "inspection_id": "example-lamp-on",
+  "scene_id": "desk-lamp",
+  "scene_revision": "r1",
+  "deployment_id": "pineacam-replay",
+  "deployment_revision": "d1",
+  "observations": [
+    {
+      "check_id": "lighting",
+      "evidence_id": "fixture-lamp-1",
+      "task_id": "example-observe-lamp",
+      "source_id": "simulated-pineacam",
+      "observed_at_ms": 1000,
+      "evidence_ref": "fixture-only/lamp-on",
+      "finding": "known",
+      "observed_state": "on",
+      "detail": "合成回放，未连接松果 CAM 或调用模型"
+    }
+  ],
+  "exceptions": []
+}

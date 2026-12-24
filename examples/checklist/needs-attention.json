@@ -1,0 +1,43 @@
+{
+  "version": "1",
+  "inspection_id": "inspection-1",
+  "scene_id": "workspace",
+  "scene_revision": "r1",
+  "deployment_id": "desktop",
+  "deployment_revision": "d1",
+  "observations": [
+    {
+      "check_id": "lighting",
+      "evidence_id": "capture-1",
+      "task_id": "task-lighting",
+      "source_id": "camera-a",
+      "observed_at_ms": 1000,
+      "evidence_ref": "fixture-only/capture-1.jpg",
+      "finding": "known",
+      "observed_state": "on",
+      "detail": "人工事实回放，未读取真实图片或调用模型"
+    },
+    {
+      "check_id": "window",
+      "evidence_id": "capture-1",
+      "task_id": "task-window",
+      "source_id": "camera-a",
+      "observed_at_ms": 1000,
+      "evidence_ref": "fixture-only/capture-1.jpg",
+      "finding": "uncertain",
+      "detail": "人工事实回放，未读取真实图片或调用模型"
+    },
+    {
+      "check_id": "equipment",
+      "evidence_id": "capture-1",
+      "task_id": "task-equipment",
+      "source_id": "camera-a",
+      "observed_at_ms": 1000,
+      "evidence_ref": "fixture-only/capture-1.jpg",
+      "finding": "known",
+      "observed_state": "off",
+      "detail": "人工事实回放，未读取真实图片或调用模型"
+    }
+  ],
+  "exceptions": []
+}

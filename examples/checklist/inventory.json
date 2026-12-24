@@ -1,0 +1,17 @@
+{
+  "version": "1",
+  "scene_id": "inventory",
+  "revision": "r1",
+  "checks": [
+    {
+      "check_id": "tool",
+      "label": "工具归位",
+      "target": "工具架",
+      "source_role": "camera",
+      "expected_state": "present",
+      "required": true,
+      "max_age_ms": 1000,
+      "owner": "workspace-manager"
+    }
+  ]
+}

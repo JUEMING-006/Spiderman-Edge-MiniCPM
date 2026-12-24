@@ -1,0 +1,36 @@
+name: Framework checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  baseline:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install -r requirements.txt
+      - run: python -m unittest discover -s tests -v
+      - run: python -m spiderman demo
+      - run: python -m spiderman acceptance
+      - run: python -m spiderman checklist --scene examples/checklist/lamp.json --deployment examples/checklist/pineacam-replay.json --input examples/checklist/lamp-on.json --now-ms 1100
+      - name: Exercise optional Feishu SDK with offline transports
+        if: matrix.os == 'ubuntu-latest' && matrix.python == '3.12'
+        run: |
+          python -m pip install -r requirements-feishu.txt
+          python -m pip check
+          python -m unittest discover -s tests -p "test_feishu_sdk.py" -v
+      - name: Exercise voice decoding and loopback WebRTC
+        if: matrix.os == 'ubuntu-latest' && matrix.python == '3.12'
+        run: |
+          python -m pip install -r requirements-media.txt
+          python -m pip check
+          python -m unittest discover -s tests -p "test_voice.py" -v
+          python -m unittest discover -s tests -p "test_intercom.py" -v

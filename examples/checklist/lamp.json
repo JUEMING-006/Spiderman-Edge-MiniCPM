@@ -1,0 +1,17 @@
+{
+  "version": "1",
+  "scene_id": "desk-lamp",
+  "revision": "r1",
+  "checks": [
+    {
+      "check_id": "lighting",
+      "label": "照明",
+      "target": "工位桌灯",
+      "source_role": "camera",
+      "expected_state": "off",
+      "required": true,
+      "max_age_ms": 1000,
+      "owner": "workspace-manager"
+    }
+  ]
+}

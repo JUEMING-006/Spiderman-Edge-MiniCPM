@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PineaCAM single capture output v1",
+  "$defs": {
+    "id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$"}
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "task_id", "source_id", "evidence_id", "observed_at_ms", "jpeg_base64"],
+  "properties": {
+    "version": {"const": "1"},
+    "task_id": {"$ref": "#/$defs/id"},
+    "source_id": {"$ref": "#/$defs/id"},
+    "evidence_id": {"type": "string", "pattern": "^[0-9a-f]{32}$", "maxLength": 32},
+    "observed_at_ms": {"type": "integer", "minimum": 1},
+    "jpeg_base64": {"type": "string", "minLength": 1, "contentEncoding": "base64", "contentMediaType": "image/jpeg"}
+  }
+}

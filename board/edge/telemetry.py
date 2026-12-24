@@ -1,0 +1,117 @@
+"""Sanitized local timings and counters for the LAN web center and board app.
+
+Only numeric measurements under fixed, lower-case ASCII names are accepted.
+No identifiers, URLs, messages, photos, audio or invitation values can be stored.
+Missing measurements stay missing; they are never reported as zero.
+"""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+import threading
+import time
+
+
+NAME_MAX = 40
+_ALLOWED = set("abcdefghijklmnopqrstuvwxyz0123456789_.-")
+
+
+def _name(value):
+    if (not isinstance(value, str) or not 1 <= len(value) <= NAME_MAX
+            or any(ch not in _ALLOWED for ch in value)):
+        raise ValueError("invalid metric name")
+    return value
+
+
+def _number(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value:
+        raise ValueError("metric value must be finite")
+    if value in (float("inf"), float("-inf")):
+        raise ValueError("metric value must be finite")
+    return value
+
+
+class Metrics:
+    """Bounded per-name aggregates: no unbounded sample lists and no free text."""
+
+    def __init__(self, *, clock=time.monotonic):
+        self.clock = clock
+        self.started = clock()
+        self.lock = threading.Lock()
+        self.stages = {}
+        self.counters = {}
+        self.timers = {}
+
+    def mark(self, name, *, at=None):
+        """Record elapsed milliseconds once for a startup/lifecycle stage."""
+        name = _name(name)
+        moment = self.clock() if at is None else _number(at)
+        with self.lock:
+            if name not in self.stages:
+                self.stages[name] = round(max(0.0, (moment - self.started) * 1000), 1)
+
+    def count(self, name, delta=1):
+        name = _name(name)
+        if isinstance(delta, bool) or not isinstance(delta, int) or delta < 0:
+            raise ValueError("counter delta must be a non-negative integer")
+        with self.lock:
+            self.counters[name] = self.counters.get(name, 0) + delta
+
+    def observe(self, name, milliseconds):
+        name = _name(name)
+        value = max(0.0, float(_number(milliseconds)))
+        with self.lock:
+            item = self.timers.get(name)
+            if item is None:
+                self.timers[name] = dict(count=1, sum=value, last=value, low=value, high=value)
+            else:
+                item["count"] += 1
+                item["sum"] += value
+                item["last"] = value
+                item["low"] = min(item["low"], value)
+                item["high"] = max(item["high"], value)
+
+    def snapshot(self):
+        with self.lock:
+            stages = dict(sorted(self.stages.items()))
+            counters = dict(sorted(self.counters.items()))
+            timers = {}
+            for name, item in sorted(self.timers.items()):
+                count = item["count"]
+                timers[name] = {
+                    "count": count,
+                    "last_ms": round(item["last"], 1),
+                    "min_ms": round(item["low"], 1),
+                    "max_ms": round(item["high"], 1),
+                    "mean_ms": round(item["sum"] / count, 1),
+                }
+        return {"version": 1, "stages_ms": stages, "counters": counters, "timers": timers}
+
+    def write(self, path):
+        """Atomically replace the local metrics file with mode 0600."""
+        path = Path(path)
+        data = json.dumps(self.snapshot(), ensure_ascii=True, separators=(",", ":")).encode("ascii")
+        tmp = None
+        try:
+            with NamedTemporaryFile("wb", dir=path.parent, delete=False) as f:
+                tmp = Path(f.name)
+                try:
+                    os.chmod(tmp, 0o600)
+                except OSError:
+                    pass
+                f.write(data)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, path)
+            tmp = None
+            return True
+        except OSError:
+            return False
+        finally:
+            if tmp is not None:
+                try:
+                    tmp.unlink(missing_ok=True)
+                except OSError:
+                    pass

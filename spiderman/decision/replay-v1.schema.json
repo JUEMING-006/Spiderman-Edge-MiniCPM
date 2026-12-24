@@ -1,0 +1,186 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Local decision replay v1",
+  "type": "object",
+  "properties": {
+    "version": {
+      "const": "1"
+    },
+    "now_ms": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "config": {
+      "type": "object",
+      "properties": {
+        "scene_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "check_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "revision": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "expected_finding": {
+          "enum": [
+            "present",
+            "absent"
+          ]
+        },
+        "max_age_ms": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "action": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "device_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "scene_id",
+        "check_id",
+        "revision",
+        "source",
+        "expected_finding"
+      ],
+      "additionalProperties": false
+    },
+    "context": {
+      "type": "object",
+      "properties": {
+        "task_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "scene_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "check_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "revision": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "cancelled": {
+          "type": "boolean"
+        },
+        "exception_until_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "grants": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "task_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "scene_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "check_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "revision": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "device_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "action": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "observed_at_ms": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "expires_at_ms": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "task_id",
+              "scene_id",
+              "check_id",
+              "revision",
+              "device_id",
+              "action",
+              "observed_at_ms",
+              "expires_at_ms"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "task_id",
+        "scene_id",
+        "check_id",
+        "revision"
+      ],
+      "additionalProperties": false
+    },
+    "observation": {
+      "type": "object"
+    },
+    "devices": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    }
+  },
+  "required": [
+    "version",
+    "now_ms",
+    "config",
+    "context",
+    "observation",
+    "devices"
+  ],
+  "additionalProperties": false
+}

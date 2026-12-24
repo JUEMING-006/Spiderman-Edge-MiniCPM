@@ -1,0 +1,42 @@
+{
+  "favicon.svg": {
+    "bytes": 1883,
+    "sha256": "8fda65ffb73ac03f9353c04d736587672ce83a326e082450db4aeee8c0b202f6"
+  },
+  "icon-1024.png": {
+    "bytes": 35869,
+    "sha256": "c1bae10d697f838fafac076c026dc92cdde418959c57ec05365be639bc4bb30a"
+  },
+  "icon-512.png": {
+    "bytes": 53815,
+    "sha256": "e1b47e1a09fd78ab0f1c4acd67004c7adb272d9023173585596f8fb6b6a25188"
+  },
+  "icon.svg": {
+    "bytes": 1942,
+    "sha256": "bbeecaa324acedd37d88c0149e039fc789c27f5784d6f2158d09f7bdbf09899a"
+  },
+  "logo-dark.png": {
+    "bytes": 107935,
+    "sha256": "059cd8c9e22fae6b79c4c495d2921f216cdadebe883b6b14504828edb53b1f4c"
+  },
+  "logo-dark.svg": {
+    "bytes": 2411,
+    "sha256": "b14a86cedf1b71a3a4649fe8a3db1e44021f868caa3327526b5874ebf89e5870"
+  },
+  "logo-light.png": {
+    "bytes": 106027,
+    "sha256": "7ed686f706abd16bea4ca709644ec5f8d2a08b57d492e2ae8be1a67a718e7e79"
+  },
+  "logo-light.svg": {
+    "bytes": 2411,
+    "sha256": "a6672e66ef7bc845dbed92ff923330651c155ecc8304c113cc83ee5014f2c38a"
+  },
+  "preview.png": {
+    "bytes": 158487,
+    "sha256": "22f64be655ce9fcd6a070e3099a89345be7990f432781ab012ce0eb42d979f5f"
+  },
+  "symbol.svg": {
+    "bytes": 1884,
+    "sha256": "58dddb07e98edb4c1efa9203c89b85ae225571a44354f5ceba2dbc6c0ccbf002"
+  }
+}

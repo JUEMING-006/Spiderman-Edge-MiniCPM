@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-labelledby="title desc">
+<title id="title">Spiderman-Edge symbol</title>
+<desc id="desc">Original Spiderman-Edge modular edge-vision mark.</desc>
+<defs>
+  <linearGradient id="aurora" x1="55" y1="45" x2="205" y2="205" gradientUnits="userSpaceOnUse">
+    <stop stop-color="#35D0FF"/><stop offset=".34" stop-color="#4D7CFE"/>
+    <stop offset=".68" stop-color="#9B5CFF"/><stop offset="1" stop-color="#41F0B0"/>
+  </linearGradient>
+  <linearGradient id="bg" x1="0" y1="0" x2="256" y2="256" gradientUnits="userSpaceOnUse">
+    <stop stop-color="#101E33"/><stop offset="1" stop-color="#07111F"/>
+  </linearGradient>
+  <linearGradient id="word" x1="0" y1="0" x2="1" y2="0">
+    <stop stop-color="#35D0FF"/><stop offset=".5" stop-color="#4D7CFE"/>
+    <stop offset="1" stop-color="#41F0B0"/>
+  </linearGradient>
+</defs>
+
+<polygon points="128,14 224,65 224,154 128,242 32,154 32,65" fill="none" stroke="#35D0FF" stroke-width="5" stroke-linejoin="round"/>
+<polygon points="76,63 139,43 160,62 97,82" fill="url(#aurora)"/><polygon points="149,57 171,76 151,96 129,77" fill="url(#aurora)"/><polygon points="77,111 160,91 181,111 98,131" fill="url(#aurora)"/><polygon points="91,136 113,155 93,175 71,156" fill="url(#aurora)"/><polygon points="105,170 181,149 202,169 126,190" fill="url(#aurora)"/><polyline points="51,91 51,72 72,58" fill="none" stroke="#41F0B0" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/><polyline points="205,165 205,184 184,198" fill="none" stroke="#41F0B0" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+<circle cx="207" cy="47" r="7" fill="#FFC271"/>
+<circle cx="52" cy="118" r="3" fill="#F4F8FF"/>
+<circle cx="204" cy="137" r="3" fill="#F4F8FF"/>
+<circle cx="128" cy="218" r="3" fill="#F4F8FF"/>
+
+</svg>

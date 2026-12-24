@@ -1,0 +1,15 @@
+{
+  "schema": "2.0",
+  "header": {
+    "event_id": "evt_example", "event_type": "card.action.trigger",
+    "app_id": "cli_example", "tenant_key": "test", "create_time": "1050"
+  },
+  "event": {
+    "operator": {"tenant_key": "test", "open_id": "ou_test"},
+    "context": {"open_chat_id": "oc_test", "open_message_id": "om_example"},
+    "action": {
+      "tag": "button",
+      "value": {"version": "edge-v2", "command": "暂停回图", "code": "fixture-only"}
+    }
+  }
+}

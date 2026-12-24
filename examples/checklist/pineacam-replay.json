@@ -1,0 +1,9 @@
+{
+  "version": "1",
+  "deployment_id": "pineacam-replay",
+  "revision": "d1",
+  "sources": {
+    "camera": "simulated-pineacam"
+  },
+  "device_roles": {}
+}

@@ -1,0 +1,27 @@
+{
+  "schema": "2.0",
+  "header": {
+    "event_type": "im.message.receive_v1",
+    "event_id": "evt_fixture",
+    "app_id": "cli_fixture",
+    "tenant_key": "fixture-tenant",
+    "create_time": "1000"
+  },
+  "event": {
+    "sender": {
+      "sender_type": "user",
+      "tenant_key": "fixture-tenant",
+      "sender_id": {
+        "open_id": "ou_fixture"
+      }
+    },
+    "message": {
+      "message_id": "om_fixture",
+      "chat_type": "p2p",
+      "chat_id": "oc_fixture",
+      "message_type": "audio",
+      "create_time": "1000",
+      "content": "{\"file_key\": \"file_fixture\", \"duration\": 500}"
+    }
+  }
+}

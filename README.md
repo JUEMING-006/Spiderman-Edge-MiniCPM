@@ -1,0 +1,81 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/branding/logo-dark.svg">
+  <img src="assets/branding/logo-light.svg" alt="Spiderman-Edge" width="440">
+</picture>
+
+# 工作室值守助手
+
+**松果 CAM × MiniCPM-V × 飞书** · MiniCPM 火种计划 S2 智能硬件赛道
+
+[English](README_EN.md) · [上手指南](docs/installation.md) · [实测与复现](docs/evaluation.md) · [模型贡献](docs/minicpm.md) · [隐私与局限](docs/privacy.md)
+
+工作室关门后，摄像头发现一片像火焰的亮光。等负责人打开手机，画面可能已经恢复正常。Spiderman-Edge 在松果 CAM 上保留异常前后的线索，按授权请 MiniCPM-V 判断画面里有哪些可见依据，再让负责人从飞书核对现场。
+
+**设备独立运行。** 完成安装后，用手机和松果 CAM 即可值守。飞书与云端模型需要互联网。可选的视频与喊话使用同一受控私网，无需电脑中转。
+
+## 从第一帧到复核
+
+| 现场发生了什么 | 系统怎样处理 |
+| --- | --- |
+| 人数变化或镜头被遮挡 | 板端发送文字提醒。检测不确定时保留未知状态 |
+| 烟火候选只闪过一瞬 | 启用本地留证后记录短暂线索，标明尚未确认 |
+| 疑似火焰持续出现 | 先发事件预警。检查人员、时效和授权后才可发图或请求模型分析 |
+| 画面里有一块显示器 | MiniCPM-V 核对屏幕、边框等可见线索。证据不足时保留「无法判断」 |
+| 异常消退 | 按授权取同源新帧对照。负责人核实，模型不能自动清除预警 |
+
+## 系统如何工作
+
+```mermaid
+flowchart LR
+    A[松果 CAM 实时取景] --> B[板端 NPU 与画面指标]
+    B --> C[候选确认与事件编号]
+    B --> D[可选本地留证]
+    C --> E[飞书事件卡]
+    C --> F{可上传新图吗}
+    F -->|通过检查| G[释放相机后请求 MiniCPM-V]
+    F -->|受限| H[保留文字与原因]
+    G -->|模型观察| E
+    G --> I[恢复取景并重新校准]
+    D --> J[历史与恢复对照]
+    E --> K[负责人核实]
+    J --> K
+```
+
+[板端架构与源码入口](docs/architecture.md) · [飞书配置](docs/feishu-bot.md) · [部署与硬件](docs/hardware.md)
+
+## 快速复现
+
+从仓库根目录运行，使用 Python 3.12–3.14。以下命令只处理合成样例，无需设备、账号或模型密钥。
+
+**Windows PowerShell**
+
+```powershell
+git clone https://github.com/JUEMING-006/Spiderman-Edge-MiniCPM.git
+Set-Location Spiderman-Edge-MiniCPM
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m spiderman demo
+```
+
+**Linux / macOS**
+
+```sh
+git clone https://github.com/JUEMING-006/Spiderman-Edge-MiniCPM.git
+cd Spiderman-Edge-MiniCPM
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r requirements.txt
+python -m spiderman demo
+```
+
+预期输出含 `"state": "succeeded"`。这一步验证模拟协议。想直接检查值守功能，请运行[事件留证与自动分析测试](docs/evaluation.md)。想在浏览器体验交互，请使用[本机合成演练](docs/installation.md)。
+
+## 验证范围
+
+- **真机分项验证**　独立供电下的飞书设防、遮挡提醒与撤防，按需回图，受控私网内的视频与单向喊话，MiniCPM 静物巡检。一次屏幕回放触发的火焰事件记录到平台接收卡片和模型返回。
+- **仍需验证**　同一版本的完整现场录像、跨场景误报和漏报统计、双模型实机调用与持续运行。详见[实测记录](docs/evaluation.md)。
+- **使用边界**　屏幕回放只验证视觉线索。暖色物体可能误触发。该原型仅辅助人工核实，不具备消防报警认证。云端推理会暂停取景，可能产生费用。演示网页采用局域网明文 HTTP。
+
+## 开源与来源
+
+本仓库为独立参赛快照，源自 JUEMING-006 的 Spiderman-Edge 研发版本 `e282a98`。保留原始代码、测试及许可，参赛文档单独维护。见[变更记录](CHANGELOG.md)、[Apache-2.0](LICENSE)、[版权声明](NOTICE)与[第三方许可](THIRD_PARTY_NOTICES.md)。

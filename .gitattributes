@@ -1,0 +1,10 @@
+* text=auto
+*.py text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+third_party/licenses/** -text whitespace=cr-at-eol
+*.cmd text eol=crlf
+*.yml text eol=lf
+*.yaml text eol=lf
+LICENSE -text
+NOTICE text eol=lf

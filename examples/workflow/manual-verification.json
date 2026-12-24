@@ -1,0 +1,83 @@
+{
+  "case_id": "example-workflow",
+  "config": {
+    "scene_id": "example-scene",
+    "check_id": "marker-check",
+    "revision": "r1",
+    "source": "sample-camera",
+    "expected_finding": "absent",
+    "max_age_ms": 5000
+  },
+  "steps": [
+    {
+      "kind": "observe",
+      "at_ms": 1100,
+      "evidence_id": "e-1",
+      "scope": [
+        "example-scene",
+        "marker-check",
+        "r1"
+      ],
+      "observation": {
+        "version": "0.1",
+        "kind": "observation",
+        "task_id": "collect-1",
+        "source": "sample-camera",
+        "observed_at_ms": 1000,
+        "intent": "report_marker",
+        "finding": "present",
+        "detail": "人工观察回放，未调用真实视觉或模型"
+      }
+    },
+    {
+      "kind": "confirm",
+      "at_ms": 1150,
+      "actor": "example-operator"
+    },
+    {
+      "kind": "handled",
+      "at_ms": 1200,
+      "actor": "example-operator"
+    },
+    {
+      "kind": "observe",
+      "at_ms": 1300,
+      "evidence_id": "e-2",
+      "scope": [
+        "example-scene",
+        "marker-check",
+        "r1"
+      ],
+      "observation": {
+        "version": "0.1",
+        "kind": "observation",
+        "task_id": "collect-2",
+        "source": "sample-camera",
+        "observed_at_ms": 1250,
+        "intent": "report_marker",
+        "finding": "uncertain",
+        "detail": "人工观察回放，未调用真实视觉或模型"
+      }
+    },
+    {
+      "kind": "observe",
+      "at_ms": 1400,
+      "evidence_id": "e-3",
+      "scope": [
+        "example-scene",
+        "marker-check",
+        "r1"
+      ],
+      "observation": {
+        "version": "0.1",
+        "kind": "observation",
+        "task_id": "collect-3",
+        "source": "sample-camera",
+        "observed_at_ms": 1350,
+        "intent": "report_marker",
+        "finding": "absent",
+        "detail": "人工观察回放，未调用真实视觉或模型"
+      }
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "version": "1",
+  "deployment_id": "desktop",
+  "revision": "d1",
+  "sources": {
+    "camera": "camera-a"
+  },
+  "device_roles": {
+    "indicator": null
+  }
+}

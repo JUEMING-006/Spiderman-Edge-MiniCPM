@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>松果 CAM · 本机查看</title>
+<style>
+  * { box-sizing:border-box }
+  body { margin:0; background:#0c1219; color:#f4f8fb; font:15px "Segoe UI","Microsoft YaHei",sans-serif }
+  main { width:min(94vw, 960px, max(480px, (100vh - 184px) * 1.333)); margin:4vh auto }
+  header,footer { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap }
+  h1 { margin:0; font-size:21px; letter-spacing:.04em }
+  small,footer,p { color:#9bafc2; font-size:14px }
+  small { margin-left:12px; font-weight:400 }
+  #state { color:#6ae2c7 }
+  #state::before { content:""; display:inline-block; background:currentColor; width:8px; height:8px; border-radius:50%; margin-right:8px }
+  section { display:grid; place-items:center; background:#04080c; aspect-ratio:4/3; margin:17px 0; border:1px solid #243340; border-radius:12px; overflow:hidden }
+  canvas,#hint { grid-area:1/1; max-width:100% }
+  canvas { width:100%; object-fit:contain; max-height:100% }
+  #stats { font-variant-numeric:tabular-nums }
+  button { border:0; border-radius:7px; padding:10px 18px; font:inherit; font-weight:600; background:#63dfc5; color:#0b2825; cursor:pointer }
+  button:hover { background:#8defda }
+  button:disabled { background:#24313e; color:#afbdca; cursor:default }
+</style>
+<main>
+  <header><h1>松果 CAM<small>真机 · 仅本机</small></h1><span id="state">连接中</span></header>
+  <section><canvas hidden></canvas><p id="hint">等待实时画面…</p></section>
+  <footer><span id="stats">不开麦 · 不录像 · 最长 120 秒</span><button>结束查看</button></footer>
+</main>
+<script>
+"use strict";
+const canvas = document.querySelector("canvas"), ctx = canvas.getContext("2d");
+const state = document.querySelector("#state"), stats = document.querySelector("#stats");
+const hint = document.querySelector("#hint"), button = document.querySelector("button");
+let token = location.hash.slice(1);
+history.replaceState(null, "", "/");
+let socket, timer, ended = false, count = 0, last = performance.now(), start = last;
+let deadline = last + 120000;
+function end(reason) {
+  if (ended) return;
+  ended = true;
+  clearInterval(timer);
+  canvas.width = 0;
+  canvas.hidden = true;
+  hint.hidden = false;
+  hint.textContent = reason + "。请在值守窗口重新开启。";
+  state.textContent = "已结束";
+  state.style.color = "#9bafc2";
+  stats.textContent = count > 1 ? "共显示 " + count + " 帧　平均 " +
+    ((count - 1) * 1000 / Math.max(1, last - start)).toFixed(1) + " 帧/秒" : "已停止接收画面";
+  button.disabled = true;
+  button.textContent = "已清屏";
+  if (socket) socket.close();
+}
+function check() {
+  const now = performance.now();
+  if (document.hidden) end("已离开页面");
+  else if (now >= deadline) end("授权到期");
+  else if (now - last >= (count ? 2000 : 5000)) end("未收到新帧");
+  else if (count) {
+    const fps = count > 1 ? ((count - 1) * 1000 / Math.max(1, last - start)).toFixed(1) : "—";
+    stats.textContent = canvas.width + " × " + canvas.height + "　" + fps + " 帧/秒　剩余 " +
+      Math.ceil((deadline - now) / 1000) + " 秒";
+  }
+  return !ended;
+}
+async function receive({data}) {
+  if (ended) return;
+  try {
+    if (typeof data === "string") {
+      deadline = Math.min(deadline, performance.now() + Number(data));
+    } else {
+      const image = await createImageBitmap(data);
+      try {
+        if (!check()) return;
+        if (canvas.width !== image.width || canvas.height !== image.height) {
+          canvas.width = image.width;
+          canvas.height = image.height;
+        }
+        ctx.drawImage(image, 0, 0);
+      } finally { image.close(); }
+      last = performance.now();
+      if (!count++) {
+        start = last;
+        hint.hidden = true;
+        canvas.hidden = false;
+        state.textContent = "实时查看";
+      }
+    }
+    if (check()) socket.send("next");
+  } catch { end("画面中断"); }
+}
+button.onclick = () => end("主动结束");
+addEventListener("pagehide", () => end("已离开页面"));
+document.addEventListener("visibilitychange", check);
+if (!token || document.hidden) end("链接不可用");
+else {
+  timer = setInterval(check, 150);
+  socket = new WebSocket("ws://" + location.host + "/video");
+  socket.onopen = () => { socket.send(token); token = ""; };
+  socket.onmessage = receive;
+  socket.onclose = socket.onerror = () => end("连接已关闭");
+}
+</script>
+</html>

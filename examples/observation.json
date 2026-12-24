@@ -1,0 +1,10 @@
+{
+  "version": "0.1",
+  "task_id": "marker-001",
+  "kind": "observation",
+  "source": "fixture-camera",
+  "observed_at_ms": 1000,
+  "intent": "report_marker",
+  "finding": "present",
+  "detail": "测试图中发现红色标记"
+}

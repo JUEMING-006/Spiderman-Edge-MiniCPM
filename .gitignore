@@ -1,0 +1,49 @@
+# Python
+.venv*/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.coverage
+build/
+dist/
+
+# Device and local account configuration
+.env
+.env.*
+!.env.example
+*.local.json
+*.local.yaml
+secrets/
+*.pem
+*.key
+*.pfx
+*.p12
+*.p8
+*.crt
+*.local.yml
+
+# Reports and real observations stay on the local machine
+.spiderman/
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.log
+captures/
+recordings/
+evidence/
+logs/
+backups/
+*.bin
+*.img
+
+# Editors
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

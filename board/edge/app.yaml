@@ -1,0 +1,8 @@
+id: spiderman_edge
+name: 工作室值守
+name_zh: 工作室值守
+version: 0.3.2
+author: Spiderman-Edge
+desc: Standalone private Feishu watch
+exec: main.py
+icon: icon.png

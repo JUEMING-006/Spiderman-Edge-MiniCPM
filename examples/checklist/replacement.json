@@ -1,0 +1,11 @@
+{
+  "version": "1",
+  "deployment_id": "replacement",
+  "revision": "d1",
+  "sources": {
+    "camera": "camera-a"
+  },
+  "device_roles": {
+    "indicator": "replacement-2"
+  }
+}

@@ -1,0 +1,277 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Spiderman messages v0.1",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/task"
+    },
+    {
+      "$ref": "#/$defs/observation"
+    },
+    {
+      "$ref": "#/$defs/device"
+    },
+    {
+      "$ref": "#/$defs/command"
+    },
+    {
+      "$ref": "#/$defs/cancel"
+    },
+    {
+      "$ref": "#/$defs/receipt"
+    }
+  ],
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,80}$"
+    },
+    "capability": {
+      "type": "string",
+      "enum": [
+        "indicator.on",
+        "indicator.off",
+        "indicator.read",
+        "sample.inspect"
+      ]
+    },
+    "task": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "const": "0.1"
+        },
+        "kind": {
+          "const": "task"
+        },
+        "task_id": {
+          "$ref": "#/$defs/id"
+        },
+        "instruction": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "image_ref": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "version",
+        "kind",
+        "task_id",
+        "instruction",
+        "image_ref"
+      ],
+      "additionalProperties": false
+    },
+    "observation": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "const": "0.1"
+        },
+        "kind": {
+          "const": "observation"
+        },
+        "task_id": {
+          "$ref": "#/$defs/id"
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "observed_at_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "intent": {
+          "enum": [
+            "report_marker",
+            "describe",
+            "unknown"
+          ]
+        },
+        "finding": {
+          "enum": [
+            "present",
+            "absent",
+            "uncertain",
+            "error"
+          ]
+        },
+        "detail": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "version",
+        "kind",
+        "task_id",
+        "source",
+        "observed_at_ms",
+        "intent",
+        "finding",
+        "detail"
+      ],
+      "additionalProperties": false
+    },
+    "device": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "const": "0.1"
+        },
+        "kind": {
+          "const": "device"
+        },
+        "device_id": {
+          "$ref": "#/$defs/id"
+        },
+        "capabilities": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/capability"
+          }
+        }
+      },
+      "required": [
+        "version",
+        "kind",
+        "device_id",
+        "capabilities"
+      ],
+      "additionalProperties": false
+    },
+    "command": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "const": "0.1"
+        },
+        "kind": {
+          "const": "command"
+        },
+        "task_id": {
+          "$ref": "#/$defs/id"
+        },
+        "assignment_id": {
+          "$ref": "#/$defs/id"
+        },
+        "command_id": {
+          "$ref": "#/$defs/id"
+        },
+        "device_id": {
+          "$ref": "#/$defs/id"
+        },
+        "action": {
+          "$ref": "#/$defs/capability"
+        },
+        "expires_at_ms": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "version",
+        "kind",
+        "task_id",
+        "assignment_id",
+        "command_id",
+        "device_id",
+        "action",
+        "expires_at_ms"
+      ],
+      "additionalProperties": false
+    },
+    "cancel": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "const": "0.1"
+        },
+        "kind": {
+          "const": "cancel"
+        },
+        "task_id": {
+          "$ref": "#/$defs/id"
+        },
+        "assignment_id": {
+          "$ref": "#/$defs/id"
+        },
+        "command_id": {
+          "$ref": "#/$defs/id"
+        },
+        "device_id": {
+          "$ref": "#/$defs/id"
+        }
+      },
+      "required": [
+        "version",
+        "kind",
+        "task_id",
+        "assignment_id",
+        "command_id",
+        "device_id"
+      ],
+      "additionalProperties": false
+    },
+    "receipt": {
+      "type": "object",
+      "properties": {
+        "version": {
+          "const": "0.1"
+        },
+        "kind": {
+          "const": "receipt"
+        },
+        "task_id": {
+          "$ref": "#/$defs/id"
+        },
+        "assignment_id": {
+          "$ref": "#/$defs/id"
+        },
+        "command_id": {
+          "$ref": "#/$defs/id"
+        },
+        "device_id": {
+          "$ref": "#/$defs/id"
+        },
+        "indicator_on": {
+          "type": "boolean"
+        },
+        "status": {
+          "enum": [
+            "accepted",
+            "running",
+            "succeeded",
+            "failed",
+            "cancelled"
+          ]
+        },
+        "detail": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      },
+      "required": [
+        "version",
+        "kind",
+        "task_id",
+        "assignment_id",
+        "command_id",
+        "device_id",
+        "status",
+        "detail"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

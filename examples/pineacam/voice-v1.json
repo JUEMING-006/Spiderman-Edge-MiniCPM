@@ -1,0 +1,5 @@
+{
+  "header": "voice-v1 simulated-pineacam aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 1000 31000 4\n",
+  "pcm_hex": "00000100",
+  "reply": "voice-v1 simulated-pineacam aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa submitted\n"
+}

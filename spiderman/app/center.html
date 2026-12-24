@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#101315">
+<title>松果值守 · 工作室</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/center.css">
+<script defer src="/center.js"></script>
+</head>
+<body>
+<header>
+  <div class="wrap bar">
+    <svg class="mark" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+      <g stroke="currentColor" stroke-width="2.8" stroke-linecap="round">
+        <path d="M3 12V7Q3 3 7 3H14M20 3H25Q29 3 29 7V14M29 20V25Q29 29 25 29H18M12 29H7Q3 29 3 25V18"/>
+        <circle cx="16" cy="16" r="6.5"/>
+      </g>
+    </svg>
+    <h1>松果值守</h1>
+    <button id="settings" aria-haspopup="dialog"><i data-icon="sliders"></i>演练模式<i data-icon="downArrow"></i></button>
+    <button id="prefs" class="iconbtn" aria-label="设备与提醒设置" aria-haspopup="dialog"><i data-icon="gear"></i></button>
+    <button id="inbox" class="iconbtn" aria-label="模拟飞书消息" aria-haspopup="dialog"><i data-icon="bell"></i><b id="dot"></b></button>
+  </div>
+</header>
+<main class="wrap">
+  <div id="loading" role="status">正在读取设备状态…</div>
+  <div id="error" role="alert" hidden></div>
+  <div id="workspace" hidden>
+    <section class="device" aria-labelledby="name">
+      <div class="line heading">
+        <h2 id="name"><span id="alias">工作室</span><span id="online"></span></h2>
+        <span class="model">松果 CAM</span>
+      </div>
+      <div id="stage">
+        <img id="preview" alt="工作室合成快照" hidden>
+        <video id="video" aria-label="工作室合成视频" autoplay muted playsinline hidden></video>
+        <div class="hud"><span id="badge"></span><span id="fps"></span><time id="stamp"></time></div>
+        <div class="stopped"><span id="blank" hidden>相机已关闭</span><small id="offline" hidden></small></div>
+        <div class="transport">
+          <button id="view"><i data-icon="play"></i>实时查看</button>
+          <span id="last"></span>
+          <button id="snap" aria-label="拍照回图"><i data-icon="camera"></i><span>拍照</span></button>
+          <button id="full" class="iconbtn" aria-label="全屏"><i data-icon="expand"></i></button>
+        </div>
+      </div>
+      <div id="media" hidden>
+        <div class="line"><span id="audio" role="status">正在连接</span><button id="mute" class="link">静音</button></div>
+        <div class="row">
+          <button id="talk" class="primary"><i data-icon="mic"></i>按住发测试音</button>
+          <button id="reply">模拟回话</button>
+        </div>
+        <small id="meter">仅测试音，麦克风关闭</small>
+      </div>
+      <div class="readouts">
+        <span><i data-icon="person"></i><span id="count"></span></span>
+        <span><i id="sceneIcon"></i><span id="condition"></span></span>
+        <span class="resolution">640 × 480</span>
+        <button id="editZones" class="link" aria-haspopup="dialog"><i data-icon="zones"></i><span id="zoneCount">监控区域</span></button>
+      </div>
+    </section>
+    <aside>
+      <div class="line security">
+        <span class="status"><i data-icon="shield"></i><strong id="armed"></strong></span>
+        <button id="switch"><span id="switchText"></span></button>
+      </div>
+      <section class="timeline" aria-labelledby="eventTitle">
+        <div class="line">
+          <h2 id="eventTitle">事件记录</h2>
+          <button id="all" class="link" aria-label="查看全部记录">查看全部<i data-icon="arrow"></i></button>
+        </div>
+        <div id="filters" role="group" aria-label="筛选事件">
+          <button data-filter="all" aria-pressed="true">全部</button>
+          <button data-filter="todo" aria-pressed="false">待办 <span id="pending"></span></button>
+          <button data-filter="done" aria-pressed="false">已核对</button>
+        </div>
+        <div id="events"></div>
+      </section>
+    </aside>
+  </div>
+  <footer>本机演练 · 画面和声音均为合成，未连接真机或飞书</footer>
+</main>
+<dialog id="sheet" aria-labelledby="title">
+  <div class="line sheetHead"><h2 id="title"></h2><button class="iconbtn" aria-label="关闭" id="dismiss"><i data-icon="x"></i></button></div>
+  <div id="content"></div>
+</dialog>
+<dialog id="zoneEditor" aria-labelledby="zoneTitle">
+  <div class="line sheetHead">
+    <h2 id="zoneTitle">监控区域</h2>
+    <button class="iconbtn" id="closeZones" aria-label="取消编辑"><i data-icon="x"></i></button>
+  </div>
+  <div class="row" id="zoneTypes" role="group" aria-label="新区域类型">
+    <button data-type="focus">重点区</button>
+    <button data-type="ignore">忽略区</button>
+    <button data-type="privacy">隐私区</button>
+  </div>
+  <p id="zoneHint" aria-live="polite"></p>
+  <canvas id="zoneMap" width="640" height="480" aria-label="在画面上拖动框选，或在下方输入百分比坐标"></canvas>
+  <div id="zoneList"></div>
+  <details id="coords">
+    <summary>按坐标添加区域（%）</summary>
+    <form id="coordForm">
+      <label>左<input type="number" min="0" max="97" required value="0"></label>
+      <label>上<input type="number" min="0" max="97" required value="0"></label>
+      <label>右<input type="number" min="3" max="100" required value="20"></label>
+      <label>下<input type="number" min="3" max="100" required value="40"></label>
+      <button>添加</button>
+    </form>
+  </details>
+  <div class="row zoneSave"><span id="zoneTotal"></span><button class="primary" id="saveZones">保存区域</button></div>
+</dialog>
+<dialog id="simulation" aria-labelledby="simTitle">
+  <div class="line sheetHead"><h2 id="simTitle">演练设置</h2><button id="closeSim" class="iconbtn" aria-label="关闭演练设置"><i data-icon="x"></i></button></div>
+  <h3>切换场景</h3>
+  <div id="scenarios"></div>
+  <p id="tip"></p>
+  <div class="line net"><span>设备连接</span><button id="net"></button></div>
+  <button class="link" id="logout" hidden>退出飞书网页会话</button>
+</dialog>
+<dialog id="preferences" aria-labelledby="prefsTitle">
+  <div class="line sheetHead"><h2 id="prefsTitle">设备与提醒</h2><button id="closePrefs" class="iconbtn" aria-label="关闭设置"><i data-icon="x"></i></button></div>
+  <form id="prefsForm">
+    <p id="deviceInfo"></p>
+    <label>设备名称<input id="deviceName" required maxlength="16" autocomplete="off"></label>
+    <label>同类提醒间隔<select id="cooldown">
+      <option value="0">每次提醒</option><option value="30">30 秒</option>
+      <option value="60">1 分钟</option><option value="300">5 分钟</option>
+    </select></label>
+    <label>光线变化提醒<input type="checkbox" id="light"></label>
+    <label>允许模拟拍照回图<input type="checkbox" id="photos"></label>
+    <p>冷却期间仍保留事件。烟雾和火焰候选每次出现都提醒。设置只用于模拟设备。</p>
+    <button class="primary" type="submit">保存设置</button>
+  </form>
+</dialog>
+<div id="toast" role="status" hidden></div>
+</body>
+</html>

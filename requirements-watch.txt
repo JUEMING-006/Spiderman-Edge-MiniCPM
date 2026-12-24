@@ -1,0 +1,3 @@
+-r requirements-camera.txt
+numpy==2.5.5
+opencv-python-headless==4.13.0.92

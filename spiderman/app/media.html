@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>工作室 · 对讲演练</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#10171d;color:#f4f6f7;font:16px/1.6 system-ui,"Microsoft YaHei",sans-serif}
+main{margin:auto;max-width:680px;padding:24px 18px}header,.row,footer{display:flex;align-items:center;justify-content:space-between;gap:12px}
+h1{font-size:24px;letter-spacing:.04em;margin:4px 0 16px}small,footer,p{font-size:14px;color:#acbdc7}
+figure{position:relative;background:#071015;border-radius:16px;overflow:hidden;aspect-ratio:4/3;margin:0}
+video{width:100%;height:100%;display:block}figcaption{position:absolute;top:14px;left:14px;border-radius:6px;padding:4px 10px;color:#ffe6af;background:#222b32eb;font-size:13px}
+button{font:inherit;background:#263842;color:white;padding:12px 16px;border:0;border-radius:12px;cursor:pointer;touch-action:none;user-select:none}
+button:disabled{opacity:.45;cursor:default}#talk{flex:1;font-weight:600;color:#092722;background:#6ce1c3}#talk:active{background:#fdd670}
+#end{font-size:14px;background:transparent;border:1px solid #51616b;padding:5px 14px}
+#status{color:#83ead3;margin:14px 0}footer{margin:15px 0;flex-wrap:wrap}input{accent-color:#6ce1c3}p{border-top:1px solid #2a373d;padding-top:12px}
+</style></head><body><main>
+<header><small>SPIDERMAN EDGE　/　模拟回放</small><button id="end">结束会话</button></header>
+<h1>工作室对讲演练</h1>
+<figure><video muted autoplay playsinline></video><figcaption>合成画面　·　<span id="fps">等待视频</span></figcaption></figure>
+<div id="status" role="status">正在连接本机演练…</div>
+<div class="row"><button id="talk" disabled>按住发送测试音</button><button id="reply" disabled>模拟现场回话</button></div>
+<footer><label><input id="mic" type="checkbox" disabled> 按住时使用本机麦克风</label><span id="meter">等待音频</span></footer>
+<p>默认不启用麦克风。模拟扬声器只统计样本，不保留音频。回话会播放半秒测试音。单次讲话最长 10 秒，切到后台即结束会话。</p>
+</main><script>
+"use strict";
+const $ = id => document.getElementById(id);
+const video = document.querySelector("video"), statusLine = $("status");
+const talk = $("talk"), reply = $("reply"), mic = $("mic");
+const token = location.hash.slice(1);
+history.replaceState(null, "", "/");
+const peer = new RTCPeerConnection({iceServers:[]});
+peer.addTransceiver("video",{direction:"recvonly"});
+const channel = peer.createDataChannel("intercom-v1");
+channel.binaryType = "arraybuffer";
+let ended=false, holding=false, capture, context, source, processor, timer, turn=0, generation=0;
+let last=performance.now(), next=0, visibleFrame=false, fpsStart=0, frames=0, limit;
+function enable(){
+  const ready = visibleFrame && !ended && channel.readyState==="open";
+  talk.disabled = reply.disabled = mic.disabled = !ready;
+  if(ready) statusLine.textContent="已连接 · 正在接收合成画面";
+}
+function quiet(){
+  holding=false; generation++; turn=0;
+  clearInterval(timer); clearTimeout(limit);
+  if(processor){processor.onaudioprocess=null; processor.disconnect(); processor=null;}
+  if(source){source.disconnect(); source=null;}
+  if(capture){capture.getTracks().forEach(t=>t.stop()); capture=null;}
+}
+function release(){
+  if(!holding) return;
+  quiet();
+  if(channel.readyState==="open") channel.send("release");
+  if(!ended) enable();
+}
+function finish(reason){
+  if(ended) return;
+  ended=true; quiet(); enable(); $("end").disabled=true;
+  if(channel.readyState==="open") channel.send("end");
+  channel.close(); peer.close(); video.srcObject=null; $("fps").textContent="已停止";
+  if(context) context.close();
+  statusLine.textContent=reason;
+}
+function sound(){
+  if(!context) context=new AudioContext({sampleRate:16000});
+  context.resume();
+}
+function send(samples){
+  if(!turn || !holding || channel.readyState!=="open" || channel.bufferedAmount>6400) return;
+  const packet=new ArrayBuffer(4+samples.byteLength);
+  new DataView(packet).setUint32(0,turn);
+  new Int16Array(packet,4).set(samples);
+  channel.send(packet);
+}
+async function press(e){
+  if(ended || holding || talk.disabled || e.button!==0) return;
+  e.preventDefault(); talk.setPointerCapture(e.pointerId);
+  holding=true; const id=++generation;
+  try {
+    if(mic.checked){
+      sound();
+      const stream=await navigator.mediaDevices.getUserMedia({audio:true,video:false});
+      if(id!==generation || ended){stream.getTracks().forEach(t=>t.stop());return;}
+      capture=stream;
+      const track=stream.getAudioTracks()[0];
+      track.onended=track.onmute=release;
+      source=context.createMediaStreamSource(stream);
+      processor=context.createScriptProcessor(512,1,1);
+      processor.onaudioprocess=e=>send(Int16Array.from(e.inputBuffer.getChannelData(0),
+        x=>Math.max(-32768,Math.min(32767,x*32767))));
+      source.connect(processor); processor.connect(context.destination);
+    } else {
+      const tone=Int16Array.from({length:320},(_,i)=>1600*Math.sin(i*Math.PI/20));
+      timer=setInterval(()=>send(tone),20);
+    }
+    limit=setTimeout(release,10000);
+    channel.send("talk");
+  } catch {release(); statusLine.textContent="无法使用麦克风，请检查授权或改用测试音。";}
+}
+talk.onpointerdown=press;
+talk.onpointerup=talk.onpointercancel=talk.onlostpointercapture=release;
+talk.oncontextmenu=e=>e.preventDefault();
+mic.onchange=()=>{release(); talk.textContent=mic.checked?"按住说话":"按住发送测试音";};
+reply.onclick=()=>{if(!holding){sound();channel.send("simulate-reply");}};
+$("end").onclick=()=>finish("会话已结束");
+channel.onmessage=({data})=>{
+  if(ended) return;
+  if(data instanceof ArrayBuffer){
+    if(!context) return;
+    const samples=new Int16Array(data), buf=context.createBuffer(1,samples.length,16000);
+    buf.copyToChannel(Float32Array.from(samples,x=>x/32768),0);
+    const node=context.createBufferSource(); node.buffer=buf; node.connect(context.destination);
+    next=Math.max(context.currentTime,next); node.start(next); next+=buf.duration;
+  } else if(data.startsWith("talk:") && holding){
+    turn=Number(data.slice(5)); statusLine.textContent=capture?"麦克风采集中 · 松开停止":"正在发送测试音";
+  } else if(data.startsWith("samples:")){
+    $("meter").textContent="模拟接收 "+(Number(data.slice(8))/16000).toFixed(2)+" 秒";
+  } else if(data==="reply"){talk.disabled=true; statusLine.textContent="模拟现场回话中";}
+  else if(data==="idle" || data==="busy"){quiet();enable();}
+};
+channel.onopen=enable;
+channel.onclose=()=>finish("连接已关闭，请重新授权");
+peer.ontrack=e=>{
+  video.srcObject=new MediaStream([e.track]);
+  e.track.onended=()=>finish("画面中断");
+  const frame=()=>{
+    if(ended) return;
+    last=performance.now();
+    if(!visibleFrame){visibleFrame=true;fpsStart=last;enable();}
+    else frames++;
+    if(last-fpsStart>=1500){
+      $("fps").textContent=(frames*1000/(last-fpsStart)).toFixed(1)+" 帧/秒";
+      fpsStart=last;frames=0;
+    }
+    video.requestVideoFrameCallback(frame);
+  };
+  video.requestVideoFrameCallback(frame);
+};
+peer.onconnectionstatechange=()=>{
+  if(["failed","disconnected","closed"].includes(peer.connectionState))finish("连接已中断");
+};
+document.onvisibilitychange=()=>{if(document.hidden)finish("已离开页面，会话结束");};
+window.onblur=release;
+window.onpagehide=()=>finish("已退出");
+window.onoffline=()=>finish("网络已断开");
+setInterval(()=>{if(performance.now()-last>(visibleFrame?2000:15000))finish("画面已中断，请重新授权");},200);
+(async()=>{
+  if(!token) throw Error();
+  await peer.setLocalDescription(await peer.createOffer());
+  if(peer.iceGatheringState!=="complete") await new Promise(resolve=>{
+    peer.onicegatheringstatechange=()=>{if(peer.iceGatheringState==="complete")resolve();};
+    setTimeout(resolve,2500);
+  });
+  const response=await fetch("/offer",{method:"POST",headers:{"Content-Type":"application/json",
+    Authorization:"Bearer "+token},body:JSON.stringify(peer.localDescription)});
+  if(!response.ok)throw Error();
+  await peer.setRemoteDescription(await response.json());
+})().catch(()=>finish("链接无效、已使用或连接失败，请重新启动演练。"));
+</script></body></html>

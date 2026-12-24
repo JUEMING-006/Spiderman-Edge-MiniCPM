@@ -1,0 +1,10 @@
+{
+  "version": "0.1",
+  "task_id": "marker-001",
+  "device_id": "desk-1",
+  "assignment_id": "assignment-001",
+  "command_id": "command-001",
+  "kind": "command",
+  "action": "unsupported",
+  "expires_at_ms": 4000
+}

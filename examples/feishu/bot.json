@@ -1,0 +1,8 @@
+{
+  "version": "1",
+  "tenant_key": "fixture-tenant",
+  "open_id": "ou_fixture",
+  "chat_id": "oc_fixture",
+  "case_id": "example-case",
+  "max_event_age_ms": 30000
+}

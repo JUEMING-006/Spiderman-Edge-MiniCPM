@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>局域网测试 · 松果 CAM</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f4f6f7;color:#17272d;font:16px/1.6 system-ui,"PingFang SC","Microsoft YaHei",sans-serif}
+main{width:100%;max-width:480px;margin:auto;padding:20px 16px}
+header{display:flex;align-items:center;gap:10px;font-weight:650}
+svg{width:30px;height:30px}
+section{background:white;margin:18px 0 14px;padding:16px;border:1px solid #e0e6e9;border-radius:12px}
+h1{font-size:20px;margin:0 0 6px;display:flex;align-items:center;gap:10px}
+h1:before{content:"";width:10px;height:10px;border-radius:50%;background:#8798a0}
+.ok:before{background:#098165}
+.fail:before{background:#c96a1b}
+p{font-size:15px;color:#52646c;margin:0}
+header small{margin-left:auto}
+canvas{width:100%;display:block;background:#102332;border-radius:6px;margin:16px 0 12px}
+aside{display:flex;justify-content:space-between;padding:0 0 16px}
+small{font-size:13px;color:#52646c;font-weight:400}
+strong{display:block;font:600 21px/1.4 "Segoe UI",sans-serif;font-variant-numeric:tabular-nums}
+button{font:inherit;font-weight:600;background:#076853;color:white;border:none;border-radius:8px;width:100%;padding:12px}
+button:disabled{opacity:.55}
+footer{font-size:14px;color:#52646c;padding:0 6px}
+</style>
+</head>
+<body>
+<main>
+<header><svg viewBox="0 0 32 32" fill="none" aria-hidden="true">
+<rect width="32" height="32" rx="8" fill="#076853"/>
+<rect x="5.5" y="8.5" width="21" height="15" rx="4" stroke="white" stroke-width="1.7"/>
+<circle cx="16" cy="16" r="4.2" stroke="white" stroke-width="1.7"/>
+<circle cx="23" cy="12" r="1" fill="#9df2ce"/></svg>松果 CAM<small>局域网 · 合成画面</small></header>
+<section>
+<div role="status" aria-live="polite">
+<h1 id="state">测试页已打开</h1>
+<p id="hint">若页面一直停在这里，请检查飞书是否允许网页运行脚本。</p>
+</div>
+<canvas id="screen" width="320" height="180" aria-label="设备逐帧发送的合成测试图"></canvas>
+<aside>
+<small>测试编号<strong id="number">—</strong></small>
+<small>已显示帧数<strong id="count">0</strong></small>
+<small>平均帧/秒<strong id="rate">—</strong></small>
+</aside>
+<button type="button" id="retry" disabled>重新检测</button>
+</section>
+<footer>测试图由设备生成，目标每秒 5 帧。相机和麦克风保持关闭。入口自申请起 2 分钟有效。</footer>
+</main>
+<script>
+const state=document.getElementById("state"), hint=document.getElementById("hint");
+const number=document.getElementById("number"), retry=document.getElementById("retry");
+const ctx=document.getElementById("screen").getContext("2d");
+const count=document.getElementById("count"), rate=document.getElementById("rate");
+let current=null;
+function statusLine(title, detail, kind=""){
+  state.className=kind;
+  state.textContent=title;
+  hint.textContent=detail;
+}
+function stop(title,detail,kind=""){
+  const run=current;
+  current=null;
+  if(run){
+    clearTimeout(run.next);
+    clearTimeout(run.expiry);
+    clearTimeout(run.watchdog);
+    if(run.request) run.request.abort();
+    if(run.url) URL.revokeObjectURL(run.url);
+  }
+  ctx.clearRect(0,0,320,180);
+  retry.disabled=false;
+  statusLine(title,detail,kind);
+}
+function failed(){
+  stop("未收到设备回复","请确认手机与设备在同一 Wi-Fi。若入口已过期，请在飞书重新发送「网页测试」。","fail");
+}
+function pause(){
+  if(current) stop("已暂停","画面已清空。点「重新检测」继续。");
+}
+function load(run,frame){
+  if(current!==run) return;
+  if(document.hidden) return pause();
+  const start=performance.now(), req=new XMLHttpRequest();
+  run.request=req;
+  req.open("GET",frame?"frame":"echo");
+  if(frame) req.responseType="blob";
+  req.timeout=2500;
+  req.onloadend=function(){
+    if(current!==run) return;
+    run.request=null;
+    if(req.status!==200) return failed();
+    const remaining=Number(req.getResponseHeader("X-Remaining-Ms"));
+    if(!(remaining>0 && remaining<=120000)) return failed();
+    if(!frame){
+      if(!/^[0-9]{4}$/.test(req.responseText)) return failed();
+      run.expiry=setTimeout(()=>{
+        if(current===run) stop("测试已结束","请在飞书重新发送「网页测试」。");
+      },Math.max(0,remaining-(performance.now()-start)));
+      number.textContent=req.responseText;
+      retry.disabled=false;
+      statusLine("局域网连接成功","正在接收设备发送的第一帧。","ok");
+      return load(run,true);
+    }
+    const id=req.getResponseHeader("X-Frame");
+    if(!/^[0-9]+$/.test(id) || !req.response || req.response.type!=="image/png") return failed();
+    const next=()=>{run.next=setTimeout(()=>load(run,true),Math.max(0,200-(performance.now()-start)));};
+    if(Number(id)<=run.last) return next();
+    const image=new Image();
+    image.onerror=()=>{if(current===run) failed();};
+    image.onload=()=>{
+      if(current!==run) return;
+      URL.revokeObjectURL(run.url);
+      run.url=null;
+      if(document.hidden) return pause();
+      if(image.width!==320 || image.height!==180) return failed();
+      ctx.drawImage(image,0,0);
+      run.last=Number(id);
+      count.textContent=String(++run.frames);
+      const now=performance.now();
+      if(run.frames===1){
+        run.first=now;
+        statusLine("局域网连接成功","核对卡片编号，观察橙色标线是否来回移动。","ok");
+      }else{
+        rate.textContent=((run.frames-1)*1000/(now-run.first)).toFixed(1);
+      }
+      armTimeout(run);
+      next();
+    };
+    run.url=URL.createObjectURL(req.response);
+    image.src=run.url;
+  };
+  req.send();
+}
+function armTimeout(run){
+  clearTimeout(run.watchdog);
+  run.watchdog=setTimeout(()=>{if(current===run) failed();},3000);
+}
+function check(){
+  if(document.hidden) return;
+  stop("正在检测","正在向松果 CAM 请求本次编号。");
+  retry.disabled=true;
+  number.textContent=rate.textContent="—";
+  count.textContent="0";
+  current={last:-1,frames:0};
+  armTimeout(current);
+  load(current,false);
+}
+document.addEventListener("visibilitychange",()=>{if(document.hidden) pause();});
+window.addEventListener("pagehide",pause);
+window.addEventListener("offline",()=>{if(current) failed();});
+retry.onclick=check;
+check();
+</script>
+</body>
+</html>

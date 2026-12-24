@@ -1,0 +1,41 @@
+{
+  "version": "1",
+  "scene_id": "workspace",
+  "revision": "r1",
+  "checks": [
+    {
+      "check_id": "lighting",
+      "label": "照明",
+      "target": "工位桌灯",
+      "source_role": "camera",
+      "expected_state": "off",
+      "required": true,
+      "max_age_ms": 1000,
+      "owner": "workspace-manager",
+      "action": {
+        "device_role": "indicator",
+        "capability": "indicator.on"
+      }
+    },
+    {
+      "check_id": "window",
+      "label": "门窗",
+      "target": "窗户",
+      "source_role": "camera",
+      "expected_state": "closed",
+      "required": true,
+      "max_age_ms": 1000,
+      "owner": "workspace-manager"
+    },
+    {
+      "check_id": "equipment",
+      "label": "指定设备",
+      "target": "测试设备",
+      "source_role": "camera",
+      "expected_state": "off",
+      "required": true,
+      "max_age_ms": 1000,
+      "owner": "workspace-manager"
+    }
+  ]
+}

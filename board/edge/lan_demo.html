@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>查看现场 · 松果 CAM</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#101518;color:#f7fafb;font:16px/1.55 system-ui,sans-serif}
+main{max-width:680px;margin:auto;padding:22px 16px}
+header,aside{display:flex;align-items:center;justify-content:space-between;gap:8px}
+header{margin-bottom:20px;font-weight:600;font-size:19px}
+small,aside,p{font-size:14px;color:#acbac2}
+small{font-weight:400}
+section{position:relative;background:#06090a;border-radius:10px;overflow:hidden}
+canvas{width:100%;display:block}
+#label{position:absolute;inset:0;display:grid;place-items:center;color:#ccd7dc}
+#label:empty{display:none}
+aside{margin:14px 0 24px;font-variant-numeric:tabular-nums}
+#state{color:#75e2c2}
+input,button{width:100%;font:inherit;border-radius:9px;padding:13px}
+input{margin:8px 0 12px;text-align:center;letter-spacing:.28em;color:white;background:#1b252a;border:1px solid #53636b;font-size:20px}
+button{border:0;background:#68dbb9;color:#09241d;font-weight:600}
+#end{background:#303d43;color:white}
+#warn{background:#e4a13b;color:#231a06;margin-bottom:8px}
+#volumeRow{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+#volumeRow[hidden]{display:none}
+#volumeRow button{flex:1;padding:10px}
+#volText{min-width:4.6em;text-align:center;font-variant-numeric:tabular-nums}
+button:disabled{opacity:.55}
+@media(orientation:landscape) and (max-height:520px){main{padding:6px;max-width:100%}header{display:none}section{float:left;width:59%;margin-right:3%}aside{margin:4px 0 8px}button,input{width:38%}p{font-size:12px}canvas{max-height:95vh;object-fit:contain}}
+</style>
+<main>
+<header>松果 CAM <small>看现场</small></header>
+<section><canvas id="view" width="640" height="480"></canvas><div id="label">相机尚未启动</div></section>
+<aside><span id="state" role="status">等待确认</span><span id="stats">单人查看</span></aside>
+<div id="entry">
+<label for="pin">输入飞书私聊中的六位码</label>
+<input id="pin" type="password" inputmode="numeric" maxlength="6" autocomplete="off">
+<button id="start">开始查看</button>
+</div>
+<button hidden id="warn">手动警告</button>
+<div id="volumeRow" hidden><button id="volDown" type="button">音量－</button><span id="volText" role="status">音量 60</span><button id="volUp" type="button">音量＋</button></div>
+<button hidden id="end">结束查看</button>
+<p id="note">仅在受控私网使用。视频未加密，不录制；语音需授权后点击「开始说话」。离开页面会结束查看。</p>
+</main>
+<script>
+const el=id=>document.getElementById(id);
+const canvas=el("view"), ctx=canvas.getContext("2d");
+let active=false, token="", last="0", first=0, frames=0, deadline=0;
+let pending, next, timer, expiry, url, warningTimer, warningBusy=false, volume=60, volumeBusy=false;
+function finish(reason){
+  if(!active) return;
+  if(window.stopSpeaking) window.stopSpeaking(true);
+  active=false;
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+  clearTimeout(next);clearTimeout(timer);clearTimeout(expiry);clearTimeout(warningTimer);
+  warningBusy=false;el("warn").disabled=false;el("warn").textContent="手动警告";el("warn").hidden=true;
+  volumeBusy=false;el("volDown").disabled=el("volUp").disabled=false;el("volumeRow").hidden=true;
+  if(pending) pending.abort();
+  if(url) URL.revokeObjectURL(url);
+  if(token) fetch("stop",{method:"POST",headers:{"X-Viewer":token},keepalive:true}).catch(()=>{});
+  token="";
+  el("pin").value="";
+  el("entry").hidden=el("end").hidden=true;
+  el("label").textContent=reason;
+  el("state").textContent="已停止接收";
+  el("stats").textContent=frames+" 帧";
+  el("note").textContent="再次查看，请回飞书私聊发送「看现场」。";
+}
+function watch(ms){
+  clearTimeout(timer);
+  timer=setTimeout(()=>finish("未收到新画面"),ms);
+}
+async function request(op,key){
+  pending=new AbortController();
+  const response=await fetch(op,{method:"POST",headers:{"X-Viewer":key,"X-After":last},
+    cache:"no-store",credentials:"omit",redirect:"error",signal:pending.signal});
+  if(!active || document.hidden) throw Error();
+  return response;
+}
+async function pull(){
+  if(!active) return;
+  const started=performance.now();
+  try{
+    const r=await request("frame",token);
+    if(r.status===204){
+      next=setTimeout(pull,80);
+      return;
+    }
+    const id=r.headers.get("X-Frame");
+    if(!r.ok || r.headers.get("Content-Type")!=="image/jpeg" || !(Number(id)>Number(last))) throw Error();
+    const blob=await r.blob();
+    if(!active) return;
+    const img=new Image();
+    url=URL.createObjectURL(blob);
+    await new Promise((resolve,reject)=>{img.onload=resolve;img.onerror=reject;img.src=url;});
+    URL.revokeObjectURL(url);url=null;
+    if(!active || document.hidden || performance.now()>=deadline) return finish("查看已结束");
+    if(canvas.width!==img.width || canvas.height!==img.height){
+      canvas.width=img.width;canvas.height=img.height;
+    }
+    ctx.drawImage(img,0,0);
+    last=id;
+    const now=performance.now();
+    if(!frames++) first=now;
+    const fps=frames>1?((frames-1)*1000/(now-first)).toFixed(1)+" 帧/秒 · ":"";
+    el("label").textContent="";
+    el("state").textContent="现场画面";
+    if(frames===1 && window.prepareVoice) window.prepareVoice();
+    el("stats").textContent=fps+"剩余 "+Math.ceil((deadline-now)/1000)+" 秒";
+    watch(3000);
+    next=setTimeout(pull,Math.max(0,150-(performance.now()-started)));
+  }catch{finish("连接已中断");}
+}
+async function begin(key){
+  if(active || document.hidden) return;
+  if(!/^[0-9]{6}$/.test(key)){el("state").textContent="请输入完整六位码";return;}
+  active=true;
+  el("start").disabled=true;
+  el("state").textContent="正在确认";
+  watch(5000);
+  try{
+    const started=performance.now();
+    const r=await request("claim",key);
+    el("pin").value="";
+    if(r.status===403){
+      clearTimeout(timer);active=false;el("start").disabled=false;
+      el("state").textContent="验证码错误或已失效";return;
+    }
+    if(!r.ok) throw Error();
+    const value=await r.text();
+    if(!active) return;
+    token=value;
+    deadline=started+Number(r.headers.get("X-Remaining-Ms"));
+    expiry=setTimeout(()=>finish("查看已到期"),deadline-performance.now());
+    const initialVolume=Number(r.headers.get("X-Volume"));
+    if(Number.isInteger(initialVolume) && initialVolume>=20 && initialVolume<=100) volume=initialVolume;
+    el("volText").textContent="音量 "+volume;
+    el("entry").hidden=true;el("warn").hidden=false;el("warn").disabled=false;el("volumeRow").hidden=false;el("end").hidden=false;
+    el("label").textContent="正在启动相机…";
+    el("state").textContent="已确认";
+    watch(10000);
+    pull();
+  }catch{finish("入口已关闭或无法连接");}
+}
+el("start").onclick=()=>begin(el("pin").value);
+const directCode=location.hash.slice(1);
+if(/^[0-9]{6}$/.test(directCode)){
+  history.replaceState(null,"",location.pathname);
+  el("entry").hidden=true;
+  begin(directCode);
+}
+el("end").onclick=()=>finish("查看已结束");
+el("warn").onclick=async()=>{
+  if(!active || warningBusy || document.hidden) return;
+  warningBusy=true;
+  el("warn").disabled=true;
+  el("warn").textContent="正在发送…";
+  let ok=false;
+  try{
+    const r=await fetch("alarm",{method:"POST",cache:"no-store",credentials:"omit",redirect:"error",
+      headers:{"X-Viewer":token}});
+    ok=r.status===204;
+    if(!ok) el("state").textContent=r.status===429?"警告发送太频繁，请稍后":r.status===403?"未授权喊话或凭证失效":"警告发送失败";
+  }catch{if(active) el("state").textContent="警告发送失败，请检查连接";}
+  if(ok && active){
+    el("warn").textContent="警告已发送";
+    el("state").textContent="已发出手动警告";
+    warningTimer=setTimeout(()=>{
+      if(active){el("state").textContent="现场画面";el("warn").textContent="手动警告";el("warn").disabled=false;warningBusy=false;}
+    },3000);
+  }else{
+    warningBusy=false;el("warn").disabled=false;el("warn").textContent="手动警告";
+  }
+};
+async function changeVolume(delta){
+  if(!active || volumeBusy || document.hidden) return;
+  const target=Math.max(20,Math.min(100,volume+delta));
+  if(target===volume) return;
+  volumeBusy=true;el("volDown").disabled=el("volUp").disabled=true;
+  try{
+    const r=await fetch("volume",{method:"POST",cache:"no-store",credentials:"omit",redirect:"error",
+      headers:{"X-Viewer":token,"Content-Type":"text/plain"},body:String(target)});
+    if(r.ok){
+      const value=Number(await r.text());
+      if(Number.isInteger(value) && value>=20 && value<=100) volume=value;
+      el("volText").textContent="音量 "+volume;
+    }else if(active){
+      el("state").textContent=r.status===403?"未授权喊话，无法调音量":"音量调整失败";
+    }
+  }catch{if(active) el("state").textContent="音量调整失败，请检查连接";}
+  volumeBusy=false;el("volDown").disabled=el("volUp").disabled=false;
+}
+el("volDown").onclick=()=>changeVolume(-10);
+el("volUp").onclick=()=>changeVolume(10);
+window.addEventListener("offline",()=>finish("网络已断开"));
+window.addEventListener("pagehide",()=>finish("查看已结束"));
+document.addEventListener("visibilitychange",()=>{if(document.hidden) finish("查看已结束");});
+</script>
+<!--voice-->
+</html>

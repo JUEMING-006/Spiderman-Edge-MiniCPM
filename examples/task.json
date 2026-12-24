@@ -1,0 +1,7 @@
+{
+  "version": "0.1",
+  "task_id": "marker-001",
+  "kind": "task",
+  "instruction": "观察测试图片，发现标记后报告",
+  "image_ref": "examples/marker.ppm"
+}

@@ -1,0 +1,39 @@
+{
+  "version": "1",
+  "now_ms": 1100,
+  "config": {
+    "scene_id": "workspace",
+    "check_id": "marker-check",
+    "revision": "r1",
+    "source": "sample-camera",
+    "expected_finding": "absent",
+    "max_age_ms": 5000
+  },
+  "context": {
+    "task_id": "decision-1",
+    "scene_id": "workspace",
+    "check_id": "marker-check",
+    "revision": "r1"
+  },
+  "observation": {
+    "version": "0.1",
+    "kind": "observation",
+    "task_id": "decision-1",
+    "source": "sample-camera",
+    "observed_at_ms": 1000,
+    "intent": "report_marker",
+    "finding": "present",
+    "detail": "人工标注的标记样例，未执行图像推理"
+  },
+  "devices": [
+    {
+      "version": "0.1",
+      "kind": "device",
+      "device_id": "desk-1",
+      "capabilities": [
+        "indicator.on",
+        "indicator.read"
+      ]
+    }
+  ]
+}

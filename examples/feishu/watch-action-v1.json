@@ -1,0 +1,15 @@
+{
+  "schema": "2.0",
+  "header": {
+    "event_id": "evt_example", "event_type": "card.action.trigger",
+    "app_id": "cli_fixture", "tenant_key": "fixture-tenant", "create_time": "1000"
+  },
+  "event": {
+    "operator": {"tenant_key": "fixture-tenant", "open_id": "ou_fixture"},
+    "context": {"open_chat_id": "oc_fixture", "open_message_id": "om_example"},
+    "action": {
+      "tag": "button",
+      "value": {"version": "watch-v1", "command": "确认处理", "code": "R1234abcd"}
+    }
+  }
+}

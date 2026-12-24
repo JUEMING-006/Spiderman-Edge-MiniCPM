@@ -1,0 +1,27 @@
+# Spiderman-Edge
+
+[中文](README.md) · MiniCPM Spark Program S2 · Smart Hardware
+
+A studio supervisor may open a notification after a brief incident has already disappeared. Spiderman-Edge keeps time-stamped observations on a PineaCAM, optionally asks MiniCPM-V to interpret an eligible frame, and brings the evidence to a human reviewer through Feishu.
+
+The board handles camera access, NPU inference, local event history and the Feishu connection. After provisioning, no desktop relay is needed. The optional live view and phone-to-board voice demo require a controlled private network.
+
+## Run the offline example
+
+Use Python 3.12–3.14 in a virtual environment, from the repository root.
+
+```sh
+python -m pip install -r requirements.txt
+python -m spiderman demo
+python -m unittest discover -s tests -v
+```
+
+The demo uses synthetic observations. A successful run reports `"state": "succeeded"`. Some test suites need optional dependencies. See [installation](docs/installation.md) and [evaluation](docs/evaluation.md) for the hardware path and test scope.
+
+## Why use a vision-language model?
+
+The board spots a possible flame. The model examines the surrounding scene for evidence such as a display bezel or interface elements. Missing or conflicting evidence can leave the observation unresolved. An optional larger model can examine the same image if the first response is inconclusive. Each call can incur a charge. An operator retains the final decision.
+
+This experimental assistant can miss events or mistake warm colors for flames. It has no fire-alarm certification. Cloud analysis interrupts capture. The LAN demo uses plaintext HTTP. Only use authorized, non-sensitive scenes. No credentials, field recordings or proprietary board weights are included.
+
+[Architecture](docs/architecture.md) · [Model behavior](docs/minicpm.md) · [Privacy](docs/privacy.md) · [Apache-2.0](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)

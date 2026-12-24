@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0c1417">
+<meta name="color-scheme" content="dark">
+<title>局域网值守 · 松果 CAM</title>
+<link rel="stylesheet" href="web_center.css">
+<script defer src="web_center.js"></script>
+</head>
+<body>
+<main class="shell">
+  <noscript>
+    <section class="panel auth-panel">
+      <p class="eyebrow">需要启用脚本</p>
+      <h1>无法读取设备状态</h1>
+      <p>请在浏览器中启用 JavaScript 后重新打开本页。页面不会自动取景或采集声音。</p>
+    </section>
+  </noscript>
+
+  <section id="loadingPanel" class="panel auth-panel loading-panel" role="status" aria-live="polite">
+    <span class="loading-dot" aria-hidden="true"></span>
+    <p class="eyebrow">正在核对入口</p>
+    <h1>正在读取设备状态…</h1>
+    <p class="hint">正在核对网页会话与设备连接。若长时间无响应，请确认手机与松果 CAM 在同一局域网后重新打开本页。</p>
+  </section>
+
+  <section id="loginPanel" class="panel auth-panel" hidden>
+    <p class="eyebrow">飞书内网页入口</p>
+    <h1>需要飞书授权</h1>
+    <p>请使用设备原绑定飞书账号授权后继续。授权信息仅由服务端处理，页面不读取或展示。</p>
+    <a class="button-link primary" href="/oauth/start">使用原绑定飞书账号授权</a>
+    <p class="hint">若无法完成授权，请回到原机器人私聊重新打开入口。</p>
+  </section>
+
+  <section id="forbiddenPanel" class="panel auth-panel" hidden>
+    <p class="eyebrow">入口暂未允许</p>
+    <h1>需在设备上首次允许网页入口</h1>
+    <p>请由现场人员在设备上首次允许网页入口并核对当前权限。手机端不能代为开启、扩大授权或解除现场隐私。</p>
+    <p class="hint">若现场已开启，请联系现场人员核对设备连接、会话与授权状态后重新打开。本页不提供绕过入口。</p>
+  </section>
+
+  <section id="errorPanel" class="panel auth-panel" role="alert" hidden>
+    <p class="eyebrow">连接未就绪</p>
+    <h1 id="errorTitle">暂时无法读取设备状态</h1>
+    <p id="errorText">请确认手机与设备在同一局域网，并保持设备在线。</p>
+    <button id="retryBtn" class="primary" type="button">重新读取状态</button>
+    <p class="hint">若仍失败，请回到原机器人私聊核对设备状态，或联系现场人员。</p>
+  </section>
+
+  <div id="app" hidden>
+    <header class="app-header">
+      <div class="header-top">
+        <div class="brand">
+          <p class="eyebrow">松果 CAM · 局域网值守</p>
+          <h1 id="deviceName">松果 CAM</h1>
+        </div>
+        <button id="refreshBtn" class="ghost" type="button">刷新状态</button>
+      </div>
+      <div class="status-row" aria-label="设备连接状态">
+        <span id="connStatus" class="chip" data-tone="pending">正在连接</span>
+        <span id="modeLabel" class="chip mode-chip" data-tone="neutral">等待状态</span>
+        <span id="updatedAt" class="updated">等待状态更新</span>
+      </div>
+      <p id="snapshotNotice" class="notice-bar" role="status" aria-live="polite" hidden></p>
+    </header>
+
+    <div class="layout">
+      <section id="viewer" class="panel viewer-panel" aria-label="现场画面">
+        <div id="stage" class="stage">
+          <img id="frame" alt="设备现场画面" hidden>
+          <div id="stageOverlay" class="stage-overlay" data-tone="neutral" role="status" aria-live="polite">
+            <p id="stageTitle" class="stage-title">现场画面未开启</p>
+            <p id="stageHint" class="stage-hint">点击「开始查看」后才会向设备申请画面。</p>
+            <button id="startViewBtn" class="primary" type="button">开始查看</button>
+          </div>
+        </div>
+        <div id="viewerBar" class="viewer-bar" hidden>
+          <output id="remaining" class="remaining" aria-live="off" hidden></output>
+          <button id="fullViewBtn" class="ghost" type="button" hidden>全屏</button>
+          <button id="endViewBtn" class="danger-quiet" type="button">结束查看</button>
+        </div>
+        <dl class="readouts" aria-label="设备摘要">
+          <div>
+            <dt>画面人数</dt>
+            <dd id="peopleCount">暂无数据</dd>
+          </div>
+          <div>
+            <dt>设备媒体</dt>
+            <dd id="mediaStatus">暂无数据</dd>
+          </div>
+        </dl>
+      </section>
+
+      <section class="panel actions-panel" aria-labelledby="actionsTitle">
+        <h2 id="actionsTitle">常用操作</h2>
+        <div class="actions-grid">
+          <button id="photoBtn" class="action-btn" type="button">立即拍照</button>
+          <button id="watchBtn" class="action-btn" type="button">开启值守</button>
+          <button id="recentBtn" class="action-btn action-recent" type="button" aria-expanded="false" aria-controls="recentPanel">
+            <span class="action-label">最近异常</span>
+            <span id="recentBrief" class="action-sub">等待状态</span>
+          </button>
+        </div>
+        <p id="photoHint" class="field-hint" role="status" aria-live="polite">等待设备状态…</p>
+        <p id="watchHint" class="field-hint" role="status" aria-live="polite">等待设备状态…</p>
+        <div id="actionStatus" class="status-banner" role="status" aria-live="polite" hidden></div>
+        <section id="recentPanel" class="recent-panel" aria-labelledby="recentTitle" hidden>
+          <div class="recent-head">
+            <h3 id="recentTitle">最近异常</h3>
+            <span class="tag">本次运行 · 仅最近一条</span>
+          </div>
+          <p id="recentText">暂无异常记录</p>
+          <p id="recentAt" class="recent-time" hidden></p>
+        </section>
+        <p class="scope-note">最近异常只展示本次运行最近一条记录；未收到记录时显示「暂无异常记录」。</p>
+      </section>
+
+      <details id="settingsPanel" class="panel settings-panel">
+        <summary>设置与权限</summary>
+        <div class="settings-body">
+          <section aria-labelledby="permissionTitle">
+            <h2 id="permissionTitle">权限说明</h2>
+            <p><strong>权限边界：</strong>仅现场可扩大授权；手机只能暂停既有许可，不能解除设备隐私模式。</p>
+            <p>首次允许网页入口、拍照、查看或控制，都需由现场在设备上确认。隐私模式、换绑、掉线、许可到期或设备离线时，采集与媒体会停止。</p>
+            <p>照片仍由机器人发送到原绑定飞书私聊；平台受理不等同手机实收。网页不会长期保存现场画面。</p>
+            <h3>当前设备能力</h3>
+            <dl class="cap-grid">
+              <div><dt>拍照</dt><dd id="capPhoto">等待状态</dd></div>
+              <div><dt>实时视频</dt><dd id="capVideo">等待状态</dd></div>
+              <div><dt>网页控制</dt><dd id="capControl">等待状态</dd></div>
+              <div><dt>喊话</dt><dd id="capSpeak">等待状态</dd></div>
+              <div><dt>现场回话</dt><dd id="capTalk">等待状态</dd></div>
+            </dl>
+          </section>
+
+          <section aria-labelledby="voiceTitle">
+      <h2 id="voiceTitle">语音</h2>
+      <p id="voiceState" class="field-hint">语音请用飞书私聊语音消息；或在「看现场」中点击开始/暂停说话。</p>
+      <div class="voice-buttons" hidden>
+              <button id="speakBtn" class="action-btn" type="button" disabled>按住喊话（未启用）</button>
+              <button id="talkBtn" class="action-btn" type="button" disabled>按住回话（未启用）</button>
+            </div>
+      <p class="hint">语音播放需在设备上授权「喊话」；本页暂不采集麦克风。</p>
+          </section>
+
+          <section aria-labelledby="probeTitle">
+            <h2 id="probeTitle">浏览器能力探测</h2>
+            <p class="hint">仅检查接口是否存在，不申请麦克风权限、不采集声音、不播放声音。</p>
+            <dl class="probe-grid">
+              <div><dt>安全上下文（HTTPS）</dt><dd id="probeSecure">正在探测…</dd></div>
+              <div><dt>麦克风接口</dt><dd id="probeMic">正在探测…</dd></div>
+              <div><dt>音频播放接口</dt><dd id="probePlayback">正在探测…</dd></div>
+              <div><dt>录音处理接口</dt><dd id="probeRecording">正在探测…</dd></div>
+              <div><dt>综合判断</dt><dd id="probeSupported">正在探测…</dd></div>
+            </dl>
+            <p id="probeSummary" class="field-hint" role="status" aria-live="polite"></p>
+            <p id="browserSummary" class="hint"></p>
+          </section>
+
+          <section class="danger-zone" aria-labelledby="dangerTitle">
+            <h2 id="dangerTitle">危险操作</h2>
+            <p id="allStopHint">全部停止会取消所有采集、媒体和待发请求，停止本轮采集/视频/语音并释放相机。</p>
+            <button id="allStopBtn" class="danger" type="button">全部停止</button>
+            <h3>退出登录</h3>
+            <p class="hint">退出会结束当前网页会话并停止查看；重新进入需使用原绑定飞书账号授权。</p>
+            <button id="logoutBtn" class="ghost" type="button">退出登录</button>
+          </section>
+        </div>
+      </details>
+
+      <footer class="page-footer">仅限原绑定账号与当前设备使用；画面仅在内存中解码，不写入浏览器存储。</footer>
+    </div>
+  </div>
+</main>
+
+<dialog id="confirmDialog" class="confirm-dialog" aria-labelledby="confirmTitle" aria-describedby="confirmMessage">
+  <h2 id="confirmTitle">确认操作</h2>
+  <p id="confirmMessage"></p>
+  <div class="confirm-actions">
+    <button id="confirmCancel" class="ghost" type="button">取消</button>
+    <button id="confirmOk" class="danger" type="button">确认</button>
+  </div>
+</dialog>
+
+<div id="liveStatus" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+</body>
+</html>
