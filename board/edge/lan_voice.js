@@ -1,13 +1,16 @@
 // Only included for the explicitly requested, locally authorized H5 speaker.
 (()=>{
-  document.querySelector("header small").textContent="看现场 · 语音";
+  const mode=document.querySelector("[data-voice-mode]"), host=el("voiceSlot");
+  mode.textContent="飞书网页语音已授权";
+  mode.hidden=false;
   el("note").textContent="仅在受控私网使用。点击「开始说话」打开麦克风，再次点击「暂停说话」停止；单次最多 60 秒。";
   const button=document.createElement("button"), info=document.createElement("p");
+  button.type="button";
   button.textContent="开始说话";
-  button.hidden=button.disabled=true;
-  button.style.cssText="touch-action:manipulation;user-select:none;-webkit-user-select:none;margin-bottom:8px";
+  button.hidden=button.disabled=info.hidden=true;
   info.setAttribute("role","status");
-  el("end").before(button,info);
+  host.append(button,info);
+  host.hidden=false;
   let recorder,recording=false,stopping=false,starting=false,sending=false,queue=[],turn=0,seq=0,limit,controller,ended=false;
   const failed=msg=>{if(!ended) info.textContent=msg;};
   function send(op,body,signal){
@@ -19,6 +22,7 @@
     if(final){
       ended=true;
       info.hidden=button.hidden=true;
+      host.hidden=true;
       el("note").textContent="";
     }
     if(!recording && !starting) return;
@@ -37,6 +41,7 @@
     }else{
       button.disabled=false;
       button.textContent="开始说话";
+      delete button.dataset.state;
       failed("已暂停 · 已发送 "+seq+" 个音频片段");
     }
   }
@@ -47,6 +52,7 @@
     seq=0;starting=true;sending=false;queue=[];stopping=false;
     controller=new AbortController();
     button.textContent="准备中…";
+    button.dataset.state="starting";
     info.textContent="首次使用请允许飞书使用麦克风。";
     limit=setTimeout(()=>stop(),60000);
     try{
@@ -58,6 +64,7 @@
     }catch{
       if(id===turn && !ended && !stopping){
         starting=false;recording=false;clearTimeout(limit);button.disabled=false;button.textContent="开始说话";
+        delete button.dataset.state;
         failed("未能开启说话，请核对连接与授权。");
       }
     }
@@ -93,6 +100,7 @@
       recorder.onStart(()=>{
         if(!recording || stopping || ended || document.hidden){try{recorder.stop();}catch{}return;}
         button.textContent="暂停说话";
+        button.dataset.state="speaking";
         info.textContent="正在说话 · 再次点击暂停";
       });
       recorder.onFrameRecorded(res=>{
@@ -108,17 +116,18 @@
       });
       recorder.onStop(()=>{
         recording=false;stopping=false;
-        if(!ended){button.disabled=false;button.textContent="开始说话";info.textContent="已暂停 · 点击「开始说话」继续";}
+        if(!ended){button.disabled=false;button.textContent="开始说话";delete button.dataset.state;info.textContent="已暂停 · 点击「开始说话」继续";}
       });
       recorder.onError(()=>{
         recording=false;stopping=false;starting=false;queue=[];clearTimeout(limit);
         if(controller){const c=controller;controller=null;c.abort();}
-        if(!ended){button.disabled=false;button.textContent="开始说话";}
+        if(!ended){button.disabled=false;button.textContent="开始说话";delete button.dataset.state;}
         if(token) send("mute").catch(()=>{});
         failed("飞书未能采音，请核对手机麦克风权限。");
       });
       button.disabled=false;
       button.textContent="开始说话";
+      delete button.dataset.state;
       info.textContent="点击开始说话，再次点击暂停 · 单次最多 60 秒";
     }catch{failed("当前飞书客户端未提供网页录音接口");}
   }
@@ -126,16 +135,19 @@
   button.oncontextmenu=e=>e.preventDefault();
   window.addEventListener("blur",()=>{if(recording || starting) stop();});
   window.prepareVoice=async()=>{
-    button.hidden=false;
+    if(ended) return;
+    button.hidden=info.hidden=false;
     info.textContent="正在验证飞书网页录音权限…";
     let stage="读取板端录音组件";
     try{
       if(location.search) history.replaceState(null,"",location.pathname);
-      const sdk=document.createElement("script");
-      sdk.src="h5-sdk.js";
-      sdk.integrity="sha384-luCqj4GTsz9CSeBaA0JhzgduqYlKPhfonLYtC7j5/psrnsd3Jwo6J26grVTGRSDX";
-      sdk.crossOrigin="anonymous";
-      await new Promise((ok,fail)=>{sdk.onload=ok;sdk.onerror=fail;document.head.append(sdk);});
+      if(!window.h5sdk || typeof window.h5sdk.config!=="function"){
+        const sdk=document.createElement("script");
+        sdk.src="h5-sdk.js";
+        sdk.integrity="sha384-luCqj4GTsz9CSeBaA0JhzgduqYlKPhfonLYtC7j5/psrnsd3Jwo6J26grVTGRSDX";
+        sdk.crossOrigin="anonymous";
+        await new Promise((ok,fail)=>{sdk.onload=ok;sdk.onerror=fail;document.head.append(sdk);});
+      }
       if(!window.h5sdk || typeof window.h5sdk.config!=="function") return failed("飞书录音组件未初始化");
       stage="获取网页签名";
       let r;

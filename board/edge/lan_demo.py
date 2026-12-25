@@ -23,7 +23,7 @@ class LanDemo:
             from live import wifi_address
 
         page = Path(__file__).with_name("lan_demo.html").read_bytes()
-        scripts = "'unsafe-inline'"
+        scripts = "'self' 'unsafe-inline'"
         sdk = None
         self.signer = signer
         self.speaker = self.signed = None
@@ -32,17 +32,21 @@ class LanDemo:
         self.last_alarm = 0.0
         self.volume = volume if type(volume) is int and 20 <= volume <= 100 else 45
         self.volume_requested = None
+        try:
+            sdk = Path(__file__).with_name("h5-sdk.js").read_bytes()
+        except FileNotFoundError:
+            if signer:
+                raise
         if signer:
             import base64
             import hashlib
             import re
             script = Path(__file__).with_name("lan_voice.js").read_bytes()
             page = page.replace(b"<!--voice-->", b"<script>"+script+b"</script>")
-            sdk = Path(__file__).with_name("h5-sdk.js").read_bytes()
             # The pinned Feishu bridge requires Function(). Only admit the
             # exact inline scripts and integrity-checked SDK in voice mode.
             blocks = re.findall(b"<script>(.*?)</script>", page.replace(b"\r\n", b"\n"), re.S)
-            scripts = "'unsafe-eval' " + " ".join(
+            scripts = "'self' 'unsafe-eval' " + " ".join(
                 "'sha384-" + base64.b64encode(hashlib.sha384(b).digest()).decode() + "'"
                 for b in [*blocks, sdk])
         self.grant = self
@@ -98,8 +102,10 @@ class LanDemo:
                     self.wfile.write(data)
 
             def do_GET(self):
+                viewer_ip = self.client_address[0]
                 if (sdk and self.headers.get("Host") == demo.host and self.path == demo.path+"h5-sdk.js"
-                        and demo.active() and demo.viewer == self.client_address[0]):
+                        and ((demo.available() and demo.viewer is None)
+                             or (demo.active() and demo.viewer == viewer_ip))):
                     self.reply(200, sdk, "application/javascript; charset=utf-8")
                     return
                 if (self.headers.get("Host") == demo.host and self.path.partition("?")[0] == demo.path

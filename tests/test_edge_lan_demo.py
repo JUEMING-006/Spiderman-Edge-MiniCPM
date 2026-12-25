@@ -169,6 +169,23 @@ class DemoTests(unittest.TestCase):
         self.assertEqual(self.http("talk", self.key)[0], 404)
         self.m.signer.sign.assert_not_called()
 
+    def test_video_page_loads_feishu_web_meta_sdk_before_claim(self):
+        original = Path.read_bytes
+        with patch.object(Path, "read_bytes",
+                          lambda p: b"fixture-sdk" if p.name == "h5-sdk.js" else original(p)):
+            self.start()
+        status, page, headers = self.http()
+        self.assertEqual(status, 200)
+        self.assertIn("script-src 'self'", headers["Content-Security-Policy"])
+        self.assertLess(page.index(b'name="showBottomNavBar"'), page.index(b'src="h5-sdk.js"'))
+        c = HTTPConnection(self.demo.host, timeout=2)
+        try:
+            c.request("GET", self.demo.path + "h5-sdk.js")
+            response = c.getresponse()
+            self.assertEqual((response.status, response.read()), (200, b"fixture-sdk"))
+        finally:
+            c.close()
+
     def test_quick_view_opens_one_page_with_authorized_voice_toggle(self):
         self.m.signer = Mock()
         self.m.save_policy(Policy(allowed=("连线", "喊话"), standby=True, web=True))
@@ -195,6 +212,12 @@ class DemoTests(unittest.TestCase):
         self.assertIn('fetch("alarm"', page)
         self.assertIn('id="volDown"', page)
         self.assertIn('fetch("volume"', page)
+        self.assertIn('<meta name="showBottomNavBar" content="false" lk-config>', page)
+        self.assertIn('<meta name="navBgColor" content="F4F1E9,F4F1E9" lk-config>', page)
+        self.assertIn('id="voiceSlot"', page)
+        self.assertIn("min-height:100dvh", page)
+        self.assertIn("@media(max-height:720px)", page)
+        self.assertLess(page.index('name="showBottomNavBar"'), page.index('src="h5-sdk.js"'))
 
     @patch("board.edge.live.Audio")
     def test_speaker_only_while_pressed(self, audio):

@@ -6,7 +6,7 @@ Studio Patrol Vision Inspection (工作室巡隙智检)
 
 A studio supervisor may open a notification after a brief incident has already disappeared. Spiderman-Edge keeps time-stamped observations on a PineaCAM, optionally asks MiniCPM-V to interpret an eligible frame, and brings the evidence to a human reviewer through Feishu.
 
-The board handles camera access, NPU inference, local event history and the Feishu connection. After provisioning, no desktop relay is needed. The optional live view and phone-to-board voice demo require a controlled private network.
+The board handles camera access, NPU inference, local event history and the Feishu connection. After provisioning, no desktop relay is needed. The optional live view and phone-to-board voice demo require a controlled private network. Version B of the in-Feishu live page was verified with real video, the mobile bottom bar hidden, and camera release after ending the view. Its revised voice controls still await a field listening check.
 
 ## Run the offline example
 

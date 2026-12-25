@@ -1,47 +1,119 @@
 <!doctype html>
 <html lang="zh-CN">
+<head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>查看现场 · 松果 CAM</title>
+<meta name="color-scheme" content="light">
+<meta name="showBottomNavBar" content="false" lk-config>
+<meta name="navBgColor" content="F4F1E9,F4F1E9" lk-config>
+<meta name="navFgColor" content="15231E,15231E" lk-config>
+<script src="h5-sdk.js" integrity="sha384-luCqj4GTsz9CSeBaA0JhzgduqYlKPhfonLYtC7j5/psrnsd3Jwo6J26grVTGRSDX" crossorigin="anonymous"></script>
+<title>现场查看 · 工作室巡隙智检</title>
 <style>
 *{box-sizing:border-box}
-body{margin:0;background:#101518;color:#f7fafb;font:16px/1.55 system-ui,sans-serif}
-main{max-width:680px;margin:auto;padding:22px 16px}
-header,aside{display:flex;align-items:center;justify-content:space-between;gap:8px}
-header{margin-bottom:20px;font-weight:600;font-size:19px}
-small,aside,p{font-size:14px;color:#acbac2}
-small{font-weight:400}
-section{position:relative;background:#06090a;border-radius:10px;overflow:hidden}
-canvas{width:100%;display:block}
-#label{position:absolute;inset:0;display:grid;place-items:center;color:#ccd7dc}
+html{-webkit-tap-highlight-color:transparent}
+html,body{margin:0;min-height:100%;-webkit-text-size-adjust:100%;text-size-adjust:100%;overscroll-behavior:none}
+body{background:#f4f1e9;color:#15231e;font-family:system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;line-height:1.5}
+button{font:inherit;touch-action:manipulation;user-select:none;-webkit-user-select:none}
+button:focus-visible,input:focus-visible{outline:3px solid #bd4d24;outline-offset:3px}
+button:disabled{opacity:.48;cursor:not-allowed}
+[hidden]{display:none!important}
+main{width:min(100%,430px);min-height:100dvh;margin:auto;padding:max(24px,env(safe-area-inset-top)) 20px max(14px,env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:16px}
+header{display:flex;align-items:flex-end;justify-content:space-between;gap:12px}
+.eyebrow{margin:0 0 5px;color:#0b6c58;font-size:12px;font-weight:800;letter-spacing:.08em}
+h1{margin:0;font-size:32px;line-height:.98;letter-spacing:-.045em}
+.network{display:inline-flex;align-items:center;gap:7px;min-height:30px;padding:6px 10px;border-radius:999px;background:#e0f1ea;color:#075243;font-size:12px;font-weight:800;white-space:nowrap}
+.network i{width:8px;height:8px;border-radius:50%;background:#16a382}
+.video-card{position:relative;aspect-ratio:4/3;border-radius:24px;overflow:hidden;background:#17201d;box-shadow:0 16px 36px rgba(29,50,41,.16)}
+.video-card:after{content:"";position:absolute;inset:0;border-radius:inherit;box-shadow:inset 0 0 0 1px rgba(255,255,255,.32);pointer-events:none}
+canvas{width:100%;height:100%;display:block;object-fit:cover;background:#17201d}
+#label{position:absolute;inset:0;z-index:2;display:grid;place-items:center;padding:24px;background:linear-gradient(160deg,#1a2824,#0f1715);color:#f7fbf9;text-align:center;font-size:15px;font-weight:750}
 #label:empty{display:none}
-aside{margin:14px 0 24px;font-variant-numeric:tabular-nums}
-#state{color:#75e2c2}
-input,button{width:100%;font:inherit;border-radius:9px;padding:13px}
-input{margin:8px 0 12px;text-align:center;letter-spacing:.28em;color:white;background:#1b252a;border:1px solid #53636b;font-size:20px}
-button{border:0;background:#68dbb9;color:#09241d;font-weight:600}
-#end{background:#303d43;color:white}
-#warn{background:#e4a13b;color:#231a06;margin-bottom:8px}
-#volumeRow{display:flex;align-items:center;gap:8px;margin-bottom:8px}
-#volumeRow[hidden]{display:none}
-#volumeRow button{flex:1;padding:10px}
-#volText{min-width:4.6em;text-align:center;font-variant-numeric:tabular-nums}
-button:disabled{opacity:.55}
-@media(orientation:landscape) and (max-height:520px){main{padding:6px;max-width:100%}header{display:none}section{float:left;width:59%;margin-right:3%}aside{margin:4px 0 8px}button,input{width:38%}p{font-size:12px}canvas{max-height:95vh;object-fit:contain}}
+.camera-tag{position:absolute;left:14px;bottom:14px;z-index:3;padding:7px 10px;border-radius:10px;background:rgba(11,18,16,.76);color:#fff;font-size:12px;font-weight:750;backdrop-filter:blur(8px)}
+.status-panel{padding:15px 16px;border:1px solid #c8d0ca;border-radius:18px;background:#fffdf8}
+.status-line{display:flex;align-items:center;justify-content:space-between;gap:12px}
+#state{font-size:17px;font-weight:800}
+#stats{color:#62716b;font-size:13px;text-align:right;font-variant-numeric:tabular-nums}
+.status-panel p{margin:7px 0 0;color:#62716b;font-size:13px}
+.voice-mode{margin:-7px 2px -3px!important;color:#0b6c58!important;font-size:12px!important;font-weight:750}
+#entry{display:grid;gap:10px;padding:15px 16px;border:1px solid #c8d0ca;border-radius:18px;background:#fffdf8}
+#entry label{font-size:14px;font-weight:750}
+#pin{width:100%;min-height:52px;padding:10px 14px;border:1px solid #9eaaa3;border-radius:14px;background:#fff;color:#15231e;text-align:center;letter-spacing:.32em;font:700 22px/1 system-ui,sans-serif}
+#start{min-height:54px;border:0;border-radius:15px;background:#0b6c58;color:#fff;font-size:17px;font-weight:800;box-shadow:0 8px 20px rgba(11,108,88,.2)}
+.controls{position:sticky;bottom:0;z-index:5;display:grid;gap:10px;margin-top:auto;padding-top:6px;background:linear-gradient(to bottom,rgba(244,241,233,0),#f4f1e9 10px)}
+#voiceSlot{display:grid;gap:6px}
+#voiceSlot>button{width:100%;min-height:56px;border:0;border-radius:15px;background:#0b6c58;color:#fff;font-size:17px;font-weight:800;box-shadow:0 8px 20px rgba(11,108,88,.2)}
+#voiceSlot>button[data-state="speaking"]{background:#084f42}
+#voiceSlot>p{margin:0;color:#62716b;text-align:center;font-size:12px;min-height:18px}
+.action-row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+#warn{min-height:54px;border:1px solid #e3a786;border-radius:15px;background:#fff0e7;color:#8c3516;font-weight:800}
+#warn[data-state="sending"],#warn[data-state="sent"]{background:#ffe1cd;color:#6e250d}
+#volumeRow{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:54px;padding:0 7px 0 13px;border:1px solid #c8d0ca;border-radius:15px;background:#fffdf8}
+#volText{color:#62716b;font-size:13px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.stepper{display:flex;gap:2px}
+.stepper button{width:40px;height:40px;border:0;border-radius:10px;background:#edf2ee;color:#15231e;font-size:20px}
+#end{width:100%;min-height:50px;border:1px solid #d8b4ae;border-radius:15px;background:transparent;color:#8d3229;font-weight:800}
+#note{margin:0;text-align:center;color:#72817b;font-size:12px}
+button:active:not(:disabled){transform:scale(.98);filter:brightness(.96)}
+button{transition:transform 120ms cubic-bezier(.23,1,.32,1),background-color 140ms ease-out,color 140ms ease-out,border-color 140ms ease-out,filter 140ms ease-out}
+@media(prefers-reduced-motion:reduce){button{transition:none}}
+@media(max-height:720px){
+  main{padding-top:max(14px,env(safe-area-inset-top));padding-bottom:max(10px,env(safe-area-inset-bottom));gap:10px}
+  header{min-height:42px}
+  h1{font-size:27px}
+  .video-card{flex:0 0 150px;aspect-ratio:auto}
+  .status-panel{padding:11px 13px;border-radius:15px}
+  .status-panel p{display:none}
+  .controls{gap:8px}
+  #voiceSlot>button,#start{min-height:48px;font-size:16px}
+  #warn,#volumeRow{min-height:48px}
+  #end{min-height:44px}
+  #note{font-size:11px}
+}
+@media(orientation:landscape) and (max-height:520px){
+  main{width:100%;max-width:none;min-height:100dvh;display:grid;grid-template-columns:minmax(0,1.15fr) minmax(280px,.85fr);grid-template-rows:auto auto 1fr;column-gap:14px;row-gap:8px;padding:8px}
+  header{grid-column:1/-1}
+  .video-card{grid-column:1;grid-row:2/4;min-height:0;height:calc(100dvh - 70px);aspect-ratio:auto}
+  .status-panel{grid-column:2;grid-row:2;padding:10px 12px}
+  .status-panel p{display:none}
+  #entry,.controls{grid-column:2;grid-row:3;align-self:end;margin-top:0;padding-top:0;background:none}
+  #end{min-height:44px}
+  #note{font-size:11px}
+}
 </style>
+</head>
 <main>
-<header>松果 CAM <small>看现场</small></header>
-<section><canvas id="view" width="640" height="480"></canvas><div id="label">相机尚未启动</div></section>
-<aside><span id="state" role="status">等待确认</span><span id="stats">单人查看</span></aside>
+<header>
+  <div><p class="eyebrow">工作室巡隙智检</p><h1>现场查看</h1></div>
+  <span class="network"><i></i>受控私网</span>
+</header>
+<section class="video-card">
+  <canvas id="view" width="640" height="480"></canvas>
+  <div id="label">输入六位码后开始查看</div>
+  <span class="camera-tag">松果 CAM</span>
+</section>
+<section class="status-panel" aria-live="polite">
+  <div class="status-line"><strong id="state" role="status">等待确认</strong><span id="stats">单人查看</span></div>
+  <p>画面仅在当前飞书网页内解码。离开页面后自动结束。</p>
+</section>
+<p id="voiceMode" class="voice-mode" data-voice-mode hidden></p>
 <div id="entry">
-<label for="pin">输入飞书私聊中的六位码</label>
-<input id="pin" type="password" inputmode="numeric" maxlength="6" autocomplete="off">
-<button id="start">开始查看</button>
+  <label for="pin">输入飞书私聊中的六位码</label>
+  <input id="pin" type="password" inputmode="numeric" maxlength="6" autocomplete="off">
+  <button id="start">开始查看</button>
 </div>
-<button hidden id="warn">手动警告</button>
-<div id="volumeRow" hidden><button id="volDown" type="button">音量－</button><span id="volText" role="status">音量 60</span><button id="volUp" type="button">音量＋</button></div>
-<button hidden id="end">结束查看</button>
-<p id="note">仅在受控私网使用。视频未加密，不录制；语音需授权后点击「开始说话」。离开页面会结束查看。</p>
+<div class="controls">
+  <div id="voiceSlot" hidden></div>
+  <div class="action-row">
+    <button hidden id="warn" type="button">手动警告</button>
+    <div id="volumeRow" hidden>
+      <span id="volText" role="status">音量 60</span>
+      <div class="stepper"><button id="volDown" type="button" aria-label="降低音量">−</button><button id="volUp" type="button" aria-label="提高音量">＋</button></div>
+    </div>
+  </div>
+  <button hidden id="end" type="button">结束查看</button>
+  <p id="note">受控私网连接 · 不录制 · 单次喊话最多 60 秒</p>
+</div>
 </main>
 <script>
 const el=id=>document.getElementById(id);
@@ -54,14 +126,14 @@ function finish(reason){
   active=false;
   ctx.clearRect(0,0,canvas.width,canvas.height);
   clearTimeout(next);clearTimeout(timer);clearTimeout(expiry);clearTimeout(warningTimer);
-  warningBusy=false;el("warn").disabled=false;el("warn").textContent="手动警告";el("warn").hidden=true;
+  warningBusy=false;el("warn").disabled=false;el("warn").textContent="手动警告";el("warn").hidden=true;delete el("warn").dataset.state;
   volumeBusy=false;el("volDown").disabled=el("volUp").disabled=false;el("volumeRow").hidden=true;
   if(pending) pending.abort();
   if(url) URL.revokeObjectURL(url);
   if(token) fetch("stop",{method:"POST",headers:{"X-Viewer":token},keepalive:true}).catch(()=>{});
   token="";
   el("pin").value="";
-  el("entry").hidden=el("end").hidden=true;
+  el("entry").hidden=el("end").hidden=true;el("voiceSlot").hidden=true;
   el("label").textContent=reason;
   el("state").textContent="已停止接收";
   el("stats").textContent=frames+" 帧";
@@ -154,7 +226,7 @@ el("end").onclick=()=>finish("查看已结束");
 el("warn").onclick=async()=>{
   if(!active || warningBusy || document.hidden) return;
   warningBusy=true;
-  el("warn").disabled=true;
+  el("warn").disabled=true;el("warn").dataset.state="sending";
   el("warn").textContent="正在发送…";
   let ok=false;
   try{
@@ -164,13 +236,13 @@ el("warn").onclick=async()=>{
     if(!ok) el("state").textContent=r.status===429?"警告发送太频繁，请稍后":r.status===403?"未授权喊话或凭证失效":"警告发送失败";
   }catch{if(active) el("state").textContent="警告发送失败，请检查连接";}
   if(ok && active){
-    el("warn").textContent="警告已发送";
+    el("warn").textContent="警告已发送";el("warn").dataset.state="sent";
     el("state").textContent="已发出手动警告";
     warningTimer=setTimeout(()=>{
-      if(active){el("state").textContent="现场画面";el("warn").textContent="手动警告";el("warn").disabled=false;warningBusy=false;}
+      if(active){el("state").textContent="现场画面";el("warn").textContent="手动警告";el("warn").disabled=false;warningBusy=false;delete el("warn").dataset.state;}
     },3000);
   }else{
-    warningBusy=false;el("warn").disabled=false;el("warn").textContent="手动警告";
+    warningBusy=false;el("warn").disabled=false;el("warn").textContent="手动警告";delete el("warn").dataset.state;
   }
 };
 async function changeVolume(delta){
