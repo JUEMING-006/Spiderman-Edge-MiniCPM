@@ -114,6 +114,20 @@ def _notice_archive_sync(options):
             pass
 
 
+def _status_markdown(summary):
+    """Give the mobile status card a clear hierarchy without changing its facts."""
+    lines = []
+    for index, line in enumerate(str(summary).splitlines()):
+        if index == 0:
+            lines.append("**" + line + "**")
+        elif "　" in line:
+            label, value = line.split("　", 1)
+            lines.append("**" + label + "**　" + value)
+        else:
+            lines.append(line)
+    return "\n".join(lines)
+
+
 @dataclass(frozen=True)
 class Menu:
     summary: str
@@ -144,6 +158,8 @@ class Menu:
                    for cmd in self.actions]
         title = "【松果独立值守】操作菜单"
         hint = "最新菜单有效 15 分钟。失效请发「状态」，也可直接发送指令。"
+        if self.version == "edge-v3":
+            hint = "菜单有效 15 分钟 · 失效后发「状态」刷新"
         if self.version == "inspection-v1":
             title = "松果 CAM · MiniCPM 巡检"
             hint = "仅最新卡片有效。失效请发「状态」。"
@@ -153,13 +169,17 @@ class Menu:
             buttons[0]["type"] = "primary"
         link_buttons = [{"tag": "button", "type": "primary", "text": plain(label), "url": url}
                         for label, url in self.links]
+        summary_text = ({"tag": "lark_md", "content": _status_markdown(self.summary)}
+                        if self.version == "edge-v3" else plain(self.summary))
+        hint_element = ({"tag": "note", "elements": [plain(hint)]}
+                        if self.version == "edge-v3" else {"tag": "div", "text": plain(hint)})
         card = {
             "header": {"template": "blue", "title": plain(title)},
             "elements": [
-                {"tag": "div", "text": plain(self.summary)},
+                {"tag": "div", "text": summary_text},
                 *({"tag": "action", "actions": buttons[i:i+3]} for i in range(0, len(buttons), 3)),
                 *({"tag": "action", "actions": link_buttons[i:i+3]} for i in range(0, len(link_buttons), 3)),
-                {"tag": "div", "text": plain(hint)},
+                hint_element,
             ],
         }
         if self.version in ("edge-v2", "edge-v3"):
@@ -1011,7 +1031,8 @@ class Monitor:
 
     def _card_grants(self):
         if not self.access:
-            return "长期授权：拍照" + ("开" if self.photos else "关") + "、视频" + ("开" if self.video else "关")
+            return ("授权　拍照" + ("开" if self.photos else "关")
+                    + " · 视频" + ("开" if self.video else "关"))
         p = self.access.policy
         names = {"回图": "拍照", "连线": "视频", "喊话": "喊话",
                  "现场回话": "现场回话"}
@@ -1023,10 +1044,17 @@ class Monitor:
             (paused if p.standby_paused else on).append("待机")
         if p.web:
             (paused if p.web_paused else on).append("网页")
-        text = "长期授权：" + ("、".join(on) if on else "无")
+        rows = []
+        if on:
+            rows.append("授权　" + "·".join(on[:4]))
+            for index in range(4, len(on), 4):
+                rows.append("可用　" + "·".join(on[index:index + 4]))
+        else:
+            rows.append("授权　无")
         if paused:
-            text += "；已暂停：" + "、".join(paused)
-        return text
+            for index in range(0, len(paused), 4):
+                rows.append("暂停　" + "·".join(paused[index:index + 4]))
+        return "\n".join(rows)
 
     def _card_auto_summary(self):
         p = self.auto_policy
@@ -1044,11 +1072,18 @@ class Monitor:
         on = [name for name, enabled, _ in rows if enabled]
         paused = [name for name, enabled, granted in rows if granted and not enabled]
         if not on:
-            return "自动值守：" + ("已暂停" if paused else "关")
-        text = "自动值守：开（" + "、".join(on) + "）"
+            result = "自动值守　" + ("已暂停" if paused else "关")
+        elif len(on) <= 3:
+            result = "自动值守　开 · " + "·".join(on)
+        else:
+            result = "自动值守　开\n" + "\n".join(
+                "启用　" + "·".join(on[index:index + 3])
+                for index in range(0, len(on), 3))
         if paused:
-            text += "；未生效：" + "、".join(paused)
-        return text
+            result += "\n" + "\n".join(
+                "暂停　" + "·".join(paused[index:index + 3])
+                for index in range(0, len(paused), 3))
+        return result
 
     def _quick_view_kind(self):
         if self.live is not None and not self._live_ended(self.live):
@@ -2193,10 +2228,10 @@ class Monitor:
         if self.request is not None and self.watch is None:
             lines.append("待机拍照中")
         if self.recent and not self.private:
-            lines.append("最近异常  " + self.recent)
+            lines.append("最近　" + self.recent)
         if self.private:
             lines.append("请在设备上解除隐私模式。")
-        lines.append("更新于 " + time.strftime("%m-%d %H:%M", time.gmtime(time.time() + 8 * 3600)) + "（北京时间）")
+        lines.append("更新　" + time.strftime("%m-%d %H:%M", time.gmtime(time.time() + 8 * 3600)) + "（北京时间）")
         return "\n".join(lines)
 
     def show_status(self, notice="", advanced=False, *, patch=None):

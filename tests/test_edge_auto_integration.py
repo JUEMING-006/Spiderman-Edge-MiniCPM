@@ -554,7 +554,7 @@ class AutoCaptureNotificationTests(AutoMonitorCase):
         self.assertIn("暂停自动外发", menu.actions)
         self.assertIn("停止播报", menu.actions)
         self.assertIn("自动值守", menu.summary)
-        self.assertIn("自动值守：开（抓拍、飞书图", menu.summary)
+        self.assertIn("自动值守　开 · 抓拍·飞书图·语音", menu.summary)
         self.assertNotIn("事件抓拍关", menu.summary)
         data = json.loads(Path("examples/feishu/edge-action-v3.json").read_text("utf8"))
         value = data["event"]["action"]["value"]

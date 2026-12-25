@@ -830,10 +830,10 @@ class IncidentArchive:
     def latest_line(self):
         state = self.status()
         if not state["available"]:
-            return "本地留证：不可用（" + (state.get("last_error") or "error") + "）"
+            return "留证　不可用（" + (state.get("last_error") or "error") + "）"
         records = self.list_records()
         if not records:
-            return "本地留证：暂无（发「查看留证」）"
+            return "留证　暂无记录"
         latest = max(records, key=lambda item: (item.get("first_observed_ms", 0),
                                                 item.get("id", "")))
         state = {
@@ -841,7 +841,7 @@ class IncidentArchive:
             "recovering": "消退观察中", "recovered": "已消退待核实",
             "transient": "短暂候选未确认", "ended": "监测结束待核实",
         }.get(latest.get("state"), "待核实")
-        return "本地留证 " + str(len(records)) + " 条 · 最近 " + state + "（发「查看留证」）"
+        return "留证　" + str(len(records)) + " 条 · " + state
 
     def comparison_text(self, *, event_id=None, kind=None, record_id=None, brief=False):
         manifest = self._resolve(record_id=record_id, event_id=event_id, kind=kind)
