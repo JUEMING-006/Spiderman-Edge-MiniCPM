@@ -186,23 +186,13 @@ def read_sample(cam, source, detectors=None):
             raise ValueError("unexpected camera frame")
         rgb = im.convert("RGB")
         gray = rgb.convert("L")
-    warm, core = fire_color_metrics(rgb)
-    if detectors is not None:
-        hazards = set(hazards or ())
-        if "fire" in hazards and not (warm >= FIRE_WARM_MIN and core >= FIRE_CORE_MIN):
-            # Text-prompt models can react to a screen or room without any
-            # visible flame. Keep the fire candidate only when warm bright
-            # pixels and a bright core are actually present in the frame.
-            hazards.discard("fire")
-            if isinstance(getattr(detectors, "last", None), dict):
-                detectors.last["fire_max"] = 0.0
-        if warm >= FIRE_STRONG_WARM and core >= FIRE_STRONG_CORE:
-            # Clear warm bright flame region: do not let a low text-prompt
-            # score hide an obvious flame frame.
-            hazards.add("fire")
-            if isinstance(getattr(detectors, "last", None), dict):
-                detectors.last["fire_max"] = max(
-                    float(detectors.last.get("fire_max", 0.0) or 0.0), FIRE_STRONG_SCORE)
+    warm, core, spread = _fire_color_stats(rgb)
+    # Color can veto a weak visual match, never create an NPU hit or edit its score.
+    hazards = set(hazards or ())
+    if (detectors is None or detectors.world is None
+            or warm < FIRE_WARM_MIN or core < FIRE_CORE_MIN
+            or spread < FIRE_MIN_SPREAD):
+        hazards.discard("fire")
     hist = gray.histogram()
     size = sum(hist)
     mean = sum(i*n for i, n in enumerate(hist)) / size
@@ -215,6 +205,7 @@ def read_sample(cam, source, detectors=None):
                            people_available=detectors is None or detectors.people is not None,
                            hazards_available=detectors is None or detectors.world is not None,
                            contrast=contrast,
+                           warm_fraction=warm, core_fraction=core, warm_spread=spread,
                            fire_score=float((scores or {}).get("fire_max", 0.0) or 0.0),
                            smoke_score=float((scores or {}).get("smoke_max", 0.0) or 0.0),
                            boxes=boxes, hazards=hazards, clear=clear,
@@ -228,19 +219,44 @@ FIRE_WARM_MIN = 0.02
 FIRE_CORE_MIN = 0.0015
 FIRE_STRONG_WARM = 0.04
 FIRE_STRONG_CORE = 0.0025
-FIRE_STRONG_SCORE = 0.6
+# Experimental noise margin on an 8-bit scale. Verify against multiple cameras.
+FIRE_MIN_SPREAD = 12
 
 
 def fire_color_metrics(picture):
     """Return (warm bright fraction, bright core fraction) on a small grid."""
+    warm, core, _ = _fire_color_stats(picture)
+    return warm, core
+
+
+def _fire_color_stats(picture):
+    # Ignore a few JPEG edge pixels around flat orange surfaces. Include
+    # yellow/white cores as well as orange pixels in the luminance range.
+    bins = [0] * 256
     small = picture.convert("RGB").resize((160, 120))
     data = small.tobytes()
     total = (len(data) // 3) or 1
     warm = core = 0
     for i in range(0, len(data), 3):
         r, g, b = data[i], data[i + 1], data[i + 2]
-        if r >= 180 and g >= 80 and r >= g + 30 and r >= b + 50:
+        is_warm = r >= 180 and g >= 80 and r >= g + 30 and r >= b + 50
+        is_core = r >= 230 and g >= 160 and b <= 200
+        if is_warm or is_core:
+            bins[(r + 2 * g + b) // 4] += 1
+        if is_warm:
             warm += 1
-        if r >= 230 and g >= 160 and b <= 200:
+        if is_core:
             core += 1
-    return warm / total, core / total
+    trim = sum(bins) // 10
+
+    def percentile_index(values):
+        seen = 0
+        for index, count in enumerate(values):
+            seen += count
+            if seen > trim:
+                return index
+        return 0
+
+    spread = (255 - percentile_index(reversed(bins)) - percentile_index(bins)
+              if warm or core else 0)
+    return warm / total, core / total, spread

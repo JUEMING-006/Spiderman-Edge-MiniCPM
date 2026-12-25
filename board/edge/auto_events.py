@@ -1813,11 +1813,14 @@ def _analysis_for_text(value):
 
 def event_analysis_text(event):
     event = _view(event)
+    if (_get(event, "recapture_observed_ms") is not None
+            and _get(_get(event, "recapture"), "status", "none") == "observed"):
+        return "模型分析 · " + event_recapture_text(event) + "\n" + event_next_step(event)
     value = _analysis_for_text(_get(event, "analysis"))
     if value is None:
         if _get(event, "analysis_pending"):
-            return "模型分析：正在分析画面，请稍候…"
-        return "模型分析：暂无结果，请人工核实。"
+            return "模型分析：正在分析画面，请先人工核实，不会自动解除预警。"
+        return "模型分析：暂无结果，请人工核实，不会自动解除预警。"
     candidate = value["candidate"]
     if candidate not in ANALYSIS_CANDIDATES:
         candidate = "无法判断"
@@ -1845,12 +1848,12 @@ def event_analysis_text(event):
         suffix = "（" + reason + "）" if reason else ""
         return "模型分析：疑似现场火焰" + suffix + "，请立即核实现场；不会自动解除预警。"
     if candidate == "未见明确火焰":
-        return "模型分析：未见明确火焰，但不能据此认定现场无风险；不会自动解除预警。"
+        return "模型分析：未见明确火焰，仍需核对现场及周边，不能据此认定现场无风险；不会自动解除预警。"
     reason = next(
         (item for item in uncertainties if item in (
             "依据不足", "证据冲突", "画面不清晰", "无法判断来源")), "")
     suffix = "（" + reason + "）" if reason else ""
-    return "模型分析：无法判断" + suffix + "，保留待核实；不会自动解除预警。"
+    return "模型分析：无法判断" + suffix + "，请核对机位与光线，保留待核实；不会自动解除预警。"
 
 
 _NEXT_STEPS = {
@@ -1903,12 +1906,11 @@ def _state_text(event):
 def event_summary(event):
     event = _view(event)
     source = _safe_label(_get(event, "source", ""), "device")
-    round_id = _safe_label(_get(event, "round_id", ""), "round")
     observed = _get(event, "observed_ms") or _get(event, "created_at") or 0
     lines = [
         "疑似火焰 · 待核实",
         f"触发时间：{_timestamp(observed)}",
-        f"设备来源：{source} · 轮次 {round_id}",
+        f"设备来源：{source}",
         event_analysis_text(event),
     ]
     handled_at = _get(event, "handled_at")
@@ -1917,12 +1919,13 @@ def event_summary(event):
     conclusion = _get(event, "conclusion", "")
     if conclusion in ("已核实", "误报"):
         lines.append(f"人工结论：{conclusion}（仅登记人工核对，不自动结案）")
-    lines.append("请人工核实现场；不会自动解除预警。")
     return "\n".join(lines)
 
 
 _CANCEL_LABELS = {
     "recurrence": "疑似火焰复发",
+    "smoke": "仍有烟雾候选",
+    "hazards_unavailable": "烟火检测不可用",
     "occluded": "画面遮挡",
     "person_candidate": "出现人形候选",
     "people_present": "画面有人员",
@@ -1965,8 +1968,9 @@ def event_recapture_text(event):
                        and first["candidate"] in ANALYSIS_CANDIDATES else "待核实")
     second_candidate = (second["candidate"] if second
                         and second["candidate"] in ANALYSIS_CANDIDATES else "尚无模型结果")
+    first_label = "补采" if _get(event, "safe_recapture_used") else "首图"
     lines = [
-        f"复拍对照（独立证据，待核实）：首图「{first_candidate}」"
+        f"复拍对照（独立证据，待核实）：{first_label}「{first_candidate}」"
         f" → 复拍「{second_candidate}」（{_short_stamp(recapture_observed)}）",
     ]
     if first and second:
@@ -2018,7 +2022,6 @@ def event_status_text(event):
     conclusion = _get(event, "conclusion", "")
     if conclusion in ("已核实", "误报"):
         lines.append(f"人工结论：{conclusion}（仅登记，不自动结案）")
-    lines.append("请人工核实现场；不会自动解除预警。")
     return "\n".join(lines)
 
 
@@ -2029,9 +2032,11 @@ def _card_summary(event, *, update=False, extra=""):
     source = _safe_label(_get(event, "source", ""), "device")
     lines = [f"{when} · {source}"]
     if _get(event, "state") == "recovered":
-        lines.append("火焰已消退，仍需人工核实。")
+        lines.append("火焰候选已消退，仍需人工核实。")
     else:
         lines.append("检测到疑似火焰，请立即核实现场。")
+    if _get(event, "safe_recapture_used"):
+        lines.append("使用补采图 · " + _short_stamp(_get(event, "safe_recapture_observed_ms")))
     lines.append(event_analysis_text(event))
     if _get(event, "handled_at") is not None:
         lines.append("已接手 · " + _short_stamp(_get(event, "handled_at")))

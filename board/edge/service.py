@@ -838,6 +838,8 @@ class Monitor:
         if self.auto_grants is not None:
             self.auto_grants.save(policy)
         self.auto_policy = policy
+        if old.retain_images_enabled and not policy.retain_images_enabled and self.archive is not None:
+            self.archive.discard_previews()
         if self.announcer is not None:
             try:
                 self.announcer.mute(not policy.voice_enabled)
@@ -954,11 +956,13 @@ class Monitor:
             parts.append("阻断=" + self._auto_block_reason)
         scores = self._auto_scores if isinstance(self._auto_scores, dict) else {}
         try:
-            parts.append("检测分数 人={:.2f} 框={:.2f} 火={:.2f} 烟={:.2f}".format(
+            parts.append("NPU 检测分数 人={:.2f} 框={:.2f} 火={:.2f} 烟={:.2f}".format(
                 float(scores.get("person_max", 0.0)),
                 float(scores.get("person_box_max", 0.0)),
                 float(scores.get("fire_max", 0.0)),
                 float(scores.get("smoke_max", 0.0))))
+            if "color" in scores:
+                parts.append("暖色 {:.1%} 亮核 {:.1%} 亮度跨度 {:.0f}".format(*scores["color"]))
         except (TypeError, ValueError):
             pass
         return " · ".join(parts)
@@ -1563,7 +1567,8 @@ class Monitor:
         # A freshly reopened watch has an inactive gate until it sees enough
         # frames. Fire still visible in the current frame must not be treated
         # as recovery (that created a new event/voice loop after every analysis).
-        if not fire_active and not present_fire and hazards_available:
+        if (not fire_active and not present_fire and hazards_available
+                and self._auto_people["frame_ok"] and not self._auto_people["obstructed"]):
             for event in self.auto_events.active("fire"):
                 if self.auto_events.recover(event.id, observed, round_id=self.auto_events.round_id):
                     self._queue_auto_update(event.id)
@@ -1579,7 +1584,7 @@ class Monitor:
         # (e.g. trigger frame had a low-confidence person candidate) may use
         # one fresh safe frame while fire persists.  Never replace or relax
         # people/occlusion gates; the original event and reason stay intact.
-        if (fire_active and self.auto_policy.safe_recapture_enabled
+        if (fire_active and present_fire and self.auto_policy.safe_recapture_enabled
                 and not self.private and not self.fault
                 and self.watch is not None and self._web_online()
                 and self._auto_map_key_available()):
@@ -1621,9 +1626,12 @@ class Monitor:
             state = event.recapture.status
             if state not in ("waiting", "requested"):
                 continue
-            if fire_active or smoke_active or cover_active or not people_ok:
-                reason = ("recurrence" if fire_active else "occluded" if cover_active
-                          else "people_present")
+            if (fire_active or present_fire or smoke_active or "smoke" in hazards
+                    or not hazards_available or cover_active or not people_ok):
+                reason = ("hazards_unavailable" if not hazards_available
+                          else "recurrence" if fire_active or present_fire
+                          else "smoke" if smoke_active or "smoke" in hazards
+                          else "occluded" if cover_active else "people_present")
                 self.auto_events.cancel_recapture(event.id, reason=reason,
                                                   now_ms=self._auto_wall_ms(),
                                                   round_id=self.auto_events.round_id)
@@ -3071,7 +3079,7 @@ class Monitor:
             return False
         observed = event.recapture_observed_ms if recapture else event.observed_ms
         if safe_recapture:
-            observed = event.safe_recapture_observed_ms or self._auto_wall_ms()
+            observed = event.safe_recapture_observed_ms
         job = {
             "event": event.id, "jpeg": bytes(jpeg), "attempt": attempt,
             "recapture": recapture, "safe_recapture": safe_recapture,
@@ -3082,6 +3090,7 @@ class Monitor:
             "result": None, "error": None, "worker": None, "done": False,
         }
         self._auto_job = job
+        event.analysis_pending = True
         self._auto_paused = False
         if self.metrics is not None:
             try:
@@ -3273,6 +3282,24 @@ class Monitor:
             self._auto_paused = False
             return
         if job["phase"] == "release":
+            observed = job["observed_ms"]
+
+            def fresh():
+                return (type(observed) is int
+                        and 0 <= self._auto_wall_ms() - observed <= self.auto_events.max_photo_age_ms)
+
+            if not fresh():
+                self._mark_auto_delivery_skipped(job, "frame_stale")
+                self._auto_job = None
+                self._auto_paused = False
+                event = self.auto_events.get(job["event"])
+                if event is not None:
+                    event.analysis_pending = False
+                    if job.get("voice_deferred"):
+                        self._auto_fire_voice(event, job.get("voice_allowed", True),
+                                              job.get("voice_reason", ""))
+                    self._queue_auto_update(event.id)
+                return
             if not self._release_for_auto_pause():
                 self._auto_recovery_failed(job, "release_failed")
                 return
@@ -3288,6 +3315,7 @@ class Monitor:
                         and self.policy_version == job["grant"]
                         and self.epoch == job["epoch"]
                         and time.monotonic() < job["deadline"]
+                        and 0 <= self._auto_wall_ms() - observed <= 17000
                         and (self.auto_policy.safe_recapture_enabled
                              if job.get("safe_recapture")
                              else self.auto_policy.recapture_map_enabled
@@ -3296,7 +3324,7 @@ class Monitor:
 
             def analyze():
                 try:
-                    if not valid():
+                    if not fresh() or not valid():
                         raise TimeoutError
                     result = self.auto_model.inspect_anomaly(job["jpeg"], valid)
                     if not valid():
@@ -3445,6 +3473,8 @@ class Monitor:
                       and (boxes or not getattr(sample, "person_candidate", False)) else None)
         scores = getattr(self.detectors, "last", None) if self.detectors else None
         self._auto_scores = dict(scores) if isinstance(scores, dict) else {}
+        if hasattr(sample, "warm_fraction"):
+            self._auto_scores["color"] = (sample.warm_fraction, sample.core_fraction, sample.warm_spread)
         if self.live is not None and not self._live_ended(self.live) and self._live_purpose(self.live) == "video":
             self.live.publish(sample.jpeg)
             self._drain_manual_alarm()

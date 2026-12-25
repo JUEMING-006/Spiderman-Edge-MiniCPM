@@ -263,7 +263,8 @@ def _delta_text(delta):
         return ""
     parts = []
     for key, label in (("mean", "亮度"), ("bright", "高光"), ("dark", "暗部"),
-                       ("contrast", "对比度"), ("fire_score", "火焰分数")):
+                       ("contrast", "对比度"), ("fire_score", "火焰分数"),
+                       ("smoke_score", "烟雾分数")):
         value = delta.get(key)
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             value = round(float(value), 1 if abs(float(value)) >= 1 else 2)
@@ -300,6 +301,20 @@ def comparison_line(record, *, brief=False):
     return "；".join(parts)
 
 
+def _comparison_status(record):
+    comparison = record.get("comparison")
+    if not isinstance(comparison, dict):
+        return "暂无对照"
+    if comparison.get("reliable") is True:
+        return "前后对照可用"
+    return "对照不足"
+
+
+def _visible_markers(record):
+    return "、".join("飞书已受理" if item == "已通知" else item
+                    for item in record_markers(record))
+
+
 def record_detail_text(record):
     if not isinstance(record, dict):
         return "未找到该留证记录。"
@@ -308,18 +323,8 @@ def record_detail_text(record):
         f"本地留证 {rid}",
         "类别：" + ("疑似火焰" if record.get("kind") == "fire" else "疑似烟雾")
         + " · 状态：" + _display_state(record),
-        f"板端记录：{_stamp(record.get('created_at_ms'))}",
-        f"原采集：{_stamp(record.get('first_observed_ms'))}",
-        f"来源：{record.get('source', '') or '未知'} · 轮次：{record.get('round_id', '') or '无'}"
-        f" · 事件号：{record.get('event_id') or '无'}",
+        f"原采集：{_stamp(record.get('first_observed_ms'))} · 命中 {record.get('hit_frames', 0)} 帧",
     ]
-    first = record.get("first_frame") if isinstance(record.get("first_frame"), dict) else {}
-    lines.append("首帧：任务 " + (first.get("task_id") or "无") +
-                 " · 证据 " + (first.get("evidence_id") or "无"))
-    lines.append(
-        f"命中帧数：{record.get('hit_frames', 0)} · 峰值分数：{float(record.get('peak_score', 0.0) or 0.0):.2f}"
-        f" · 授权版本：{record.get('grant_version', 0)}"
-        f" · 启动已校准：{'是' if record.get('calibrated_at_start') else '否'}")
     people = record.get("first_people") if isinstance(record.get("first_people"), dict) else {}
     clear = bool(people.get("clear") and people.get("available")
                  and not people.get("person_candidate") and not people.get("boxes")
@@ -336,14 +341,16 @@ def record_detail_text(record):
     lines.append("事前对照：" + (f"{len(pre)} 帧" if pre else "无"))
     lines.append("已保存图像角色：" + ("、".join(role_labels[n] for n in role_names) if role_names else "无"))
     comparison = record.get("comparison")
-    if isinstance(comparison, dict):
-        lines.append("恢复对比：已记录（仅描述可见变化，不自动解除预警）")
+    if isinstance(comparison, dict) and comparison.get("reliable") is True:
+        lines.append("恢复对比：" + _comparison_status(record) + " · " + _delta_text(comparison.get("delta")))
+    else:
+        lines.append("恢复对比：" + _comparison_status(record))
     deliveries = record.get("deliveries") if isinstance(record.get("deliveries"), dict) else {}
     details = record.get("delivery_details") if isinstance(record.get("delivery_details"), dict) else {}
     lines.append("通道结果：")
     for channel in DELIVERY_CHANNELS:
         status = deliveries.get(channel, "not_attempted")
-        if channel == "safe_recapture" and status == "not_attempted":
+        if status == "not_attempted":
             continue
         label = DELIVERY_STATUS_LABELS.get(status, "结果未知")
         detail = ((details.get(channel) or {}).get("detail") if isinstance(
@@ -353,7 +360,7 @@ def record_detail_text(record):
         suffix = "（" + _detail_label(detail) + "）" if detail else ""
         stamp = " · " + _stamp(at_ms) if _valid_time(at_ms) else ""
         lines.append(f"- {DELIVERY_LABELS[channel]}：{label}{suffix}{stamp}")
-    lines.append("标记：" + "、".join(record_markers(record)))
+    lines.append("标记：" + _visible_markers(record))
     actions = record.get("human_actions") if isinstance(record.get("human_actions"), list) else []
     if actions:
         lines.append("人工记录：")
@@ -363,11 +370,7 @@ def record_detail_text(record):
             action = entry.get("action", "")
             if action not in HUMAN_ACTIONS:
                 continue
-            who = "绑定用户"
-            ref = entry.get("actor_ref")
-            if isinstance(ref, str) and ref:
-                who += "（标识 " + ref + "）"
-            lines.append(f"- {action} · {who} · {_stamp(entry.get('at_ms'))}")
+            lines.append(f"- {action} · 绑定用户 · {_stamp(entry.get('at_ms'))}")
     else:
         lines.append("人工记录：暂无（仍待人工核实）")
     lines.append("说明：仅描述可见变化，不自动解除预警；平台受理不等于手机实收或用户确认。")
@@ -385,24 +388,14 @@ def history_text(records, limit=5):
     shown = items[:limit]
     if not shown:
         return "本地留证：暂无记录。"
-    lines = [f"本地留证（最近 {len(shown)} 条，时间倒序；共 {len(items)} 条）："]
+    lines = [f"本地留证 · 最近 {len(shown)} 条 / 共 {len(items)} 条"]
     for index, record in enumerate(shown, 1):
-        lines.append(
-            f"{index}. {record.get('id', '')} · {_display_state(record)}"
-            f" · 原采集 {_stamp(record.get('first_observed_ms'))}")
-        lines.append(
-            "   板端记录 " + _stamp(record.get("created_at_ms"))
-            + " · 来源 " + str(record.get("source", "") or "未知")
-            + " · 轮次 " + str(record.get("round_id", "") or "无")
-            + " · 事件 " + str(record.get("event_id") or "无"))
-        lines.append("   标记：" + "、".join(record_markers(record)))
-        missing = record.get("missing_reason")
-        if missing:
-            lines.append("   缺图：" + _missing_label(missing))
-        comparison = record.get("comparison")
-        if isinstance(comparison, dict):
-            lines.append("   恢复对比：已记录")
-    lines.append("发送「留证详情 <编号或序号>」查看单条；「清空本地留证」立即删除历史，不影响授权。")
+        state = _display_state(record)
+        if record.get("state") == "transient":
+            state = ("烟雾" if record.get("kind") == "smoke" else "火焰") + " · " + state
+        lines.append(f"{index}. {state} · {_stamp(record.get('first_observed_ms'))}")
+        lines.append(f"   {record.get('id', '')} · {_comparison_status(record)} · {_visible_markers(record)}")
+    lines.append("发送「留证详情 1」查看最新一条，也可用留证编号查询。")
     return "\n".join(lines)
 
 
@@ -440,6 +433,9 @@ def _quality(sample):
         "bright": round(float(getattr(sample, "bright", 0.0) or 0.0), 2),
         "dark": round(float(getattr(sample, "dark", 0.0) or 0.0), 2),
         "contrast": round(contrast, 2),
+        **{name: round(float(getattr(sample, name)), 5)
+           for name in ("warm_fraction", "core_fraction", "warm_spread")
+           if hasattr(sample, name)},
     }
 
 
@@ -997,6 +993,9 @@ class IncidentArchive:
         }
         return data
 
+    def discard_previews(self):
+        self._pre.clear()
+
     def observe(self, sample, *, now_ms, round_id, source, grant_version,
                 armed=True, calibrated=True, allow_record=True, allow_images=False,
                 people=None, scores=None, fire_active=False, smoke_active=False,
@@ -1018,8 +1017,8 @@ class IncidentArchive:
             self.end_round(now_ms, reason="round_changed")
             self._round, self._source = round_id, source
         people = _people(people)
-        if not people["frame_ok"]:
-            people["frame_ok"] = source_ok
+        if not allow_images:
+            self.discard_previews()
         quality = _quality(sample)
         hazards = set(getattr(sample, "hazards", ()) or ())
         scores = scores if isinstance(scores, dict) else {}
@@ -1028,9 +1027,17 @@ class IncidentArchive:
         detector_status.setdefault("people_available", people["available"])
         jpeg = _jpeg(sample) if allow_images else None
         valid_observed = (type(observed) is int and _valid_time(observed)
-                          and source_ok and 0 <= now_ms - observed <= 5000)
+                          and source_ok and people["frame_ok"] and 0 <= now_ms - observed <= 5000)
+        if not valid_observed or not hazards_available:
+            # Unknown time, source or detector state cannot prove continuous recovery.
+            for rec in self._open.values():
+                if rec["manifest"]["state"] == "recovering":
+                    rec["recovery_since"] = None
+                if not hazards_available:
+                    rec["manifest"]["detector_unavailable"] = True
+            return self._changes
         # Rolling pre-event ring is only retained with explicit local image consent.
-        if allow_images and jpeg and valid_observed and hazards_available and not hazards and _people_clear(people):
+        if allow_images and jpeg and not hazards and _people_clear(people):
             self._pre = deque(entry for entry in self._pre
                               if observed - entry["observed_ms"] <= PRE_WINDOW_MS)
             if not self._pre or observed - self._pre[-1]["observed_ms"] >= PRE_INTERVAL_MS:
@@ -1048,18 +1055,18 @@ class IncidentArchive:
             if rec is not None and rec["manifest"]["state"] in ("transient", "recovered", "ended"):
                 self._open.pop(kind, None)
                 rec = None
-            present = bool(hazards_available and kind in hazards)
+            # Only fire is linked to an automatic delivery and MAP event.
+            linked_id = event_id if kind == "fire" else None
+            present = kind in hazards
             active = bool(fire_active if kind == "fire" else smoke_active)
             score = float(scores.get("fire_max" if kind == "fire" else "smoke_max", 0.0) or 0.0)
             if present or (active and rec is not None):
                 if rec is None:
-                    if not present or not valid_observed:
-                        continue
                     rec = self._new_record(
                         kind, sample, observed=observed, now=now_ms, round_id=round_id,
                         source=source, grant_version=grant_version, calibrated=calibrated,
                         people=people, score=score, quality=quality,
-                        detector_status=detector_status, event_id=event_id)
+                        detector_status=detector_status, event_id=linked_id)
                     self._open[kind] = rec
                     self._register(rec)
                     images = {}
@@ -1099,11 +1106,11 @@ class IncidentArchive:
                     manifest["last_seen_ms"] = observed
                     manifest["last_frame"] = _frame_ids(sample, observed)
                     manifest["peak_score"] = max(float(manifest.get("peak_score", 0.0)), score)
-                if event_id and manifest.get("event_id") != event_id:
-                    manifest["event_id"] = event_id
+                if linked_id and manifest.get("event_id") != linked_id:
+                    manifest["event_id"] = linked_id
                     self._bind_event(rec)
                     self._safe_enqueue(rec, None, now_ms)
-                if active and manifest["state"] == "candidate":
+                if present and active and manifest["state"] == "candidate":
                     manifest["state"] = "confirmed"
                     manifest["confirmed_ms"] = observed
                     manifest["display_state"] = self._display(kind, "confirmed")
@@ -1118,7 +1125,7 @@ class IncidentArchive:
                     self._changes.append({
                         "id": manifest["id"], "kind": kind, "state": "confirmed",
                         "event_id": manifest.get("event_id"), "transition": "confirmed"})
-                elif manifest["state"] == "recovering":
+                elif present and manifest["state"] == "recovering":
                     manifest["state"] = "confirmed"
                     manifest["display_state"] = self._display(kind, "confirmed")
                     rec["recovery_since"] = None
@@ -1133,14 +1140,10 @@ class IncidentArchive:
                 manifest = rec["manifest"]
                 state = manifest["state"]
                 if state in ("candidate", "confirmed"):
-                    if not hazards_available:
-                        manifest["detector_unavailable"] = True
-                        manifest["updated_at_ms"] = now_ms
-                        continue
                     if state == "candidate":
                         manifest["state"] = "transient"
                         manifest["display_state"] = self._display(kind, "transient")
-                        manifest["ended_ms"] = observed if type(observed) is int else now_ms
+                        manifest["ended_ms"] = observed
                         manifest["updated_at_ms"] = now_ms
                         self._open.pop(kind, None)
                         self._safe_enqueue(rec, None, now_ms)
@@ -1150,17 +1153,17 @@ class IncidentArchive:
                     else:
                         manifest["state"] = "recovering"
                         manifest["display_state"] = self._display(kind, "recovering")
-                        rec["recovery_since"] = observed if type(observed) is int else now_ms
+                        rec["recovery_since"] = observed
                         manifest["updated_at_ms"] = now_ms
                         self._safe_enqueue(rec, None, now_ms)
                         self._changes.append({
                             "id": manifest["id"], "kind": kind, "state": "recovering",
                             "event_id": manifest.get("event_id"), "transition": "recovering"})
                 elif state == "recovering":
-                    if not hazards_available or rec["recovery_since"] is None:
+                    if rec["recovery_since"] is None:
+                        rec["recovery_since"] = observed
                         continue
-                    if (type(observed) is not int or observed - rec["recovery_since"] < 5000
-                            or not source_ok):
+                    if observed - rec["recovery_since"] < 5000:
                         continue
                     manifest["state"] = "recovered"
                     manifest["recovered_ms"] = observed
@@ -1206,6 +1209,7 @@ class IncidentArchive:
         if not first:
             reasons.append("首次合格图缺失")
         reliable = not reasons
+        score_key = "smoke_score" if manifest["kind"] == "smoke" else "fire_score"
         base = (pre[-1]["quality"] if pre else (first or {}).get("quality") or manifest.get("quality", {}))
         result = {
             "reliable": reliable,
@@ -1218,12 +1222,12 @@ class IncidentArchive:
                 "bright": round(post_quality.get("bright", 0) - base.get("bright", 0), 2),
                 "dark": round(post_quality.get("dark", 0) - base.get("dark", 0), 2),
                 "contrast": round(post_quality.get("contrast", 0) - base.get("contrast", 0), 2),
-                "fire_score": round(float(score or 0.0) - float(manifest.get("peak_score", 0.0)), 2),
+                score_key: round(float(score or 0.0) - float(manifest.get("peak_score", 0.0)), 2),
             },
             "people_before": ((first or {}).get("people") or manifest.get("first_people")),
             "people_after": people,
-            "hazards": {"fire_score_after": float(score or 0.0),
-                        "peak_fire_score": float(manifest.get("peak_score", 0.0)),
+            "hazards": {score_key + "_after": float(score or 0.0),
+                        "peak_" + score_key: float(manifest.get("peak_score", 0.0)),
                         "hazard_detector_available": bool(hazards_available)},
         }
         return result

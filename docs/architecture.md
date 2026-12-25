@@ -5,7 +5,7 @@
 | 模块 | 责任与代码 |
 | --- | --- |
 | 硬件与应用 | [程序入口](../board/edge/main.py) 装配设备、凭据、模型及通知适配器。[主循环](../board/edge/service.py) 负责取景、动作执行、互斥和恢复 |
-| 检测 | [NPU 检测器](../board/edge/detectors.py) 处理原始帧。[相机采样](../board/edge/camera_watch.py) 追加质量及颜色指标。[值守规则](../spiderman/app/watch.py) 确认持续变化 |
+| 检测 | [NPU 检测器](../board/edge/detectors.py) 处理原始帧。[相机采样](../board/edge/camera_watch.py) 分开记录检测分数与颜色指标，颜色只用于过滤已有火焰候选。[值守规则](../spiderman/app/watch.py) 确认持续变化 |
 | 事件 | [自动事件](../board/edge/auto_events.py) 管理告警、图像、投递、复拍与人工状态。[本地档案](../board/edge/incident_archive.py) 记录短暂烟火线索和前后对照 |
 | 模型 | [MAP 会话](../board/edge/map_session.py) 控制请求与回退。[MiniCPM 适配器](../spiderman/agent/minicpm.py) 校验模型输出。[命令路由](../board/edge/command_agent.py) 只接受已定义动作 |
 | 用户操作 | [卡片](../spiderman/notifications/watch_card.py)、[私网页面](../board/edge/lan_demo.html)、[播报](../board/edge/announcer.py) 和 [触屏](../board/edge/panel.py) |

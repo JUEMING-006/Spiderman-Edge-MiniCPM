@@ -2,7 +2,7 @@
 
 ## 已有哪些证据
 
-以下为研发期间不同版本的分项记录。最新应用包有安装回读记录，完整流程仍需在同一版本重新验证。
+以下为研发期间不同版本的分项记录。较早版本有安装回读记录。本次颜色筛选、留证及复拍修复仅完成离线验证，尚未更新真机。
 
 | 路径 | 已观察到的结果 | 仍待核实 |
 | --- | --- | --- |
@@ -13,24 +13,19 @@
 | 火焰屏幕回放 | 一次事件记录显示平台接收卡片且 MAP 返回。曾出现候选漏检、普通屏幕误报及播报中断 | 手机端完整复核、新版连续播报、模型是否正确辨别屏幕及双模型实际调用 |
 | 本地留证 | 板端隔离目录合成测试覆盖写入、结果回填、历史查询和清空。调试期间观察到真实短暂候选条目 | 断电恢复、容量耗尽和完整现场对照 |
 
-## 可复现的反例
+## 橙黄色物体回归实验
 
-[颜色逻辑](../board/edge/camera_watch.py) 会在强暖色与亮核占比达到阈值时补充火焰候选，并把记录值抬高到至少 0.6。合成测试中，灰底橙黄色矩形在模拟 NPU 返回空集合时也能触发该分支。这个数值包含规则影响，不能作为 NPU 原始置信度或识别准确率。以下脚本只使用内存中的合成样本，需安装 `requirements-camera.txt`。
+初始快照中，即使模拟检测器没有返回火焰，灰底橙黄色矩形也能触发颜色规则，记录分数会被抬到至少 0.6。旧档案中的该值不能当成原始检测分数。
 
-```python
-from PIL import Image
-from board.edge.camera_watch import (
-    FIRE_STRONG_CORE, FIRE_STRONG_WARM, fire_color_metrics,
-)
+当前[采样逻辑](../board/edge/camera_watch.py)先要求检测器返回火焰，再检查暖色占比至少 2%、亮核占比至少 0.15%，并要求这两类像素合并后的亮度去掉两端各 10% 后跨度至少为 12（8 位）。颜色不再生成候选或改写检测分数。诊断中的零分表示检测器没有返回该类有效分数。
 
-for color in [(240, 170, 40), (70, 90, 180)]:
-    image = Image.new("RGB", (640, 480), (80, 80, 80))
-    image.paste(color, (80, 80, 240, 200))
-    warm, core = fire_color_metrics(image)
-    print(color, warm >= FIRE_STRONG_WARM and core >= FIRE_STRONG_CORE)
+安装 `requirements-test.txt` 后运行[合成回归测试](../tests/test_edge_incident_integrity.py)。
+
+```sh
+python -m unittest tests.test_edge_incident_integrity.ColorEvidenceTests -v
 ```
 
-预期橙黄色为 True，蓝色为 False。此处只测颜色分支。合成画面不代表真机误报率。
+模拟检测器无候选时，单色块和分层暖色块都不能触发。模拟检测器返回 0.94 时，均匀橙色块会被过滤，分层样本保留，二者都记录原始 0.94。烟雾另行判断。测试只验证逻辑，不能证明真机准确率。亮度跨度是实验阈值，均匀、过曝、偏小的真实目标可能漏检，有纹理的暖色物体仍可能误报。
 
 ## 离线复现
 
@@ -44,7 +39,7 @@ python -m spiderman demo
 python -m pip check
 ```
 
-参赛快照在 Windows、Python 3.13、含可选主机依赖且可使用 JDK 与 OpenSSL 的环境发现 749 项，746 项通过，3 项因缺少锁定板端 SDK wheel、桌面烟火权重和 YOLOX 权重跳过。仓库不分发这些本机依赖。完整测试发现需要 Pillow 和 websockets，最小测试环境请安装 `requirements-test.txt`，按可选依赖情况跳过部分用例。`python tools/verify_release.py` 要求干净提交，会检查归档、许可和离线示例。其自动生成的桌灯报告仅覆盖早期合成场景。
+参赛快照在 Windows、Python 3.13、含可选主机依赖且可使用 JDK 与 OpenSSL 的环境发现 765 项，762 项通过，3 项因缺少锁定板端 SDK wheel、桌面烟火权重和 YOLOX 权重跳过。仓库不分发这些本机依赖。完整测试发现需要 Pillow 和 websockets，最小测试环境请安装 `requirements-test.txt`，按可选依赖情况跳过部分用例。`python tools/verify_release.py` 要求干净提交，会检查归档、许可和离线示例。其自动生成的桌灯报告仅覆盖早期合成场景。
 
 ## 同一版本的真机复测方法
 

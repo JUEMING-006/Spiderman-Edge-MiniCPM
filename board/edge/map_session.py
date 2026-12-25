@@ -148,8 +148,12 @@ class MapSession:
         try:
             backup = MiniCPM.from_map(model_id=FALLBACK_MODEL, key=data["key"],
                                       timeout_s=FALLBACK_TIMEOUT_S)
+            if not valid():
+                raise TimeoutError
             second = backup.inspect_anomaly(jpeg)
         except Exception:
+            if not valid():
+                raise TimeoutError
             if result is not None:
                 return result
             raise first_error
