@@ -3,7 +3,7 @@
   <img src="assets/branding/logo-light.svg" alt="Spiderman-Edge" width="440">
 </picture>
 
-# 工作室值守助手
+# 工作室巡隙智检
 
 **松果 CAM × MiniCPM-V × 飞书** · MiniCPM 火种计划 S2 智能硬件赛道
 
@@ -78,4 +78,4 @@ python -m spiderman demo
 
 ## 开源与来源
 
-本仓库为独立参赛快照，源自 JUEMING-006 的 Spiderman-Edge 研发版本 `d92d80b`。保留原始代码、测试及许可，参赛文档单独维护。见[变更记录](CHANGELOG.md)、[Apache-2.0](LICENSE)、[版权声明](NOTICE)与[第三方许可](THIRD_PARTY_NOTICES.md)。
+本仓库为独立参赛快照，源自 JUEMING-006 的 Spiderman-Edge 研发版本 `a9ea7bd`。保留原始代码、测试及许可，参赛文档单独维护。见[变更记录](CHANGELOG.md)、[Apache-2.0](LICENSE)、[版权声明](NOTICE)与[第三方许可](THIRD_PARTY_NOTICES.md)。

@@ -41,7 +41,7 @@ Spiderman-Edge 的标志由两部分组成：
 | `favicon.svg` | 浏览器页签图标 |
 | `preview.png` | 品牌预览，不用于正式界面 |
 
-`board/edge/icon.png` 是板端安装包使用的 512 × 512 图标，内容与 `icon-512.png` 完全一致。SVG 中的文字使用系统字体；需要跨设备保持一致时使用 PNG。
+`board/edge/icon.png` 是板端安装包使用的 112 × 112 图标，由高分辨率图标缩放生成，以适配松果 CAM 启动器的图标尺寸；`icon-512.png` / `icon-1024.png` 保留高分辨率资产。SVG 中的文字使用系统字体；需要跨设备保持一致时使用 PNG。
 
 ## 使用规范
 

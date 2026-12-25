@@ -35,7 +35,7 @@ _REVIEWED_BRAND = {
     "assets/branding/logo-light.svg": (2411, "a6672e66ef7bc845dbed92ff923330651c155ecc8304c113cc83ee5014f2c38a"),
     "assets/branding/preview.png": (158487, "22f64be655ce9fcd6a070e3099a89345be7990f432781ab012ce0eb42d979f5f"),
     "assets/branding/symbol.svg": (1884, "58dddb07e98edb4c1efa9203c89b85ae225571a44354f5ceba2dbc6c0ccbf002"),
-    "board/edge/icon.png": (53815, "e1b47e1a09fd78ab0f1c4acd67004c7adb272d9023173585596f8fb6b6a25188"),
+    "board/edge/icon.png": (12932, "e6601a2801509e1905a5a66de2186649d74312a3fc152b87d67bda6c564ed741"),
 }
 # These are the reviewed 16 kHz mono signed 16-bit little-endian PCM prompts.
 # Also pin the generator's prompt and asset-mapping source, not its dependencies.

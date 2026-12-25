@@ -8,7 +8,7 @@
 | 检测 | [NPU 检测器](../board/edge/detectors.py) 处理原始帧。[相机采样](../board/edge/camera_watch.py) 分开记录检测分数与颜色指标，颜色只用于过滤已有火焰候选。[值守规则](../spiderman/app/watch.py) 确认持续变化 |
 | 事件 | [自动事件](../board/edge/auto_events.py) 管理告警、图像、投递、复拍与人工状态。[本地档案](../board/edge/incident_archive.py) 记录短暂烟火线索和前后对照 |
 | 模型 | [MAP 会话](../board/edge/map_session.py) 控制请求与回退。[MiniCPM 适配器](../spiderman/agent/minicpm.py) 校验模型输出。[命令路由](../board/edge/command_agent.py) 只接受已定义动作 |
-| 用户操作 | [卡片](../spiderman/notifications/watch_card.py)、[私网页面](../board/edge/lan_demo.html)、[播报](../board/edge/announcer.py) 和 [触屏](../board/edge/panel.py) |
+| 用户操作 | [卡片](../spiderman/notifications/watch_card.py)（`event-v1` / `edge-v3` / `history-v1`）、[私网页面](../board/edge/lan_demo.html)、[播报](../board/edge/announcer.py) 和 [触屏](../board/edge/panel.py) |
 | 权限 | [长期权限](../board/edge/permissions.py) 与 [自动策略](../board/edge/auto_grants.py) 独立维护，所有外发动作均受当前现场许可约束 |
 
 ## 两条时间线

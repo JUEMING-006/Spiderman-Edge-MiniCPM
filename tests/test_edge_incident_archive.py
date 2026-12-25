@@ -9,9 +9,10 @@ import unittest
 from unittest.mock import patch
 
 from board.edge.incident_archive import (
-    IncidentArchive, VERSION, record_markers, record_detail_text, history_text,
-    DELIVERY_STATUS_LABELS,
+    IncidentArchive, VERSION, DELIVERY_CHANNELS, record_markers,
+    record_detail_text, history_text, DELIVERY_STATUS_LABELS,
 )
+from board.edge.service import _archive_delivery
 
 BASE = 1_700_000_000_000
 
@@ -278,12 +279,15 @@ class ArchiveHistoryAndBackfillTests(ArchiveCase):
         self.assertNotIn("手机", DELIVERY_STATUS_LABELS["accepted"])
         self.assertNotIn("确认", DELIVERY_STATUS_LABELS["accepted"])
         detail = record_detail_text(fire)
-        self.assertIn("飞书文字：平台已受理", detail)
+        self.assertIn("留证详情", detail)
+        self.assertIn("通知：平台已受理", detail)
         self.assertIn("飞书图片：已拦截（人员或可见性未通过）", detail)
-        self.assertIn("MAP 分析：已拦截（缺少有效 MAP 密钥）", detail)
-        self.assertIn("本地语音：已播报（未核实出声）", detail)
-        self.assertIn("我来处理", detail)
-        self.assertIn("绑定用户", detail)
+        self.assertIn("飞书文字：平台已受理", detail)
+        self.assertIn("模型：未分析（缺少有效 MAP 密钥）", detail)
+        self.assertIn("人工：我来处理", detail)
+        self.assertNotIn("MAP 分析：", detail)
+        self.assertNotIn("EV-12345678", detail)
+        self.assertNotIn("round-1", detail)
         self.assertNotIn("用户已确认", detail)
         self.assertNotIn("手机实收", detail.split("说明：")[0])
         # Detail never exposes private file paths or image bytes.
@@ -293,8 +297,9 @@ class ArchiveHistoryAndBackfillTests(ArchiveCase):
         self.assertNotIn("\xff\xd8", detail)
         # History list is reverse chronological and shows both records.
         listing = history_text(records)
-        self.assertLess(listing.find("疑似烟雾"), listing.find(rid))
+        self.assertLess(listing.find("疑似烟雾"), listing.find("疑似火焰"))
         self.assertIn("短暂候选，未确认", listing)
+        self.assertNotIn(rid, listing)
         self.assertNotIn(str(self.archive.folder), listing)
 
     def test_delivery_backfill_before_record_creation_is_applied_on_bind(self):
@@ -426,6 +431,103 @@ class ArchiveHistoryAndBackfillTests(ArchiveCase):
         self.assertIn("留证对照：可靠", line)
         self.assertIn("仅描述可见变化，不自动解除预警", line)
         self.assertEqual(self.archive.list_records()[0]["state"], "recovered")
+
+
+class RecaptureDeliveryClassificationTests(unittest.TestCase):
+    def manifest(self, **deliveries):
+        values = {name: "not_attempted" for name in DELIVERY_CHANNELS}
+        values["record"] = "written"
+        values.update(deliveries)
+        return {
+            "id": "INC-1a2b3c4d",
+            "kind": "fire",
+            "state": "recovered",
+            "display_state": "疑似火焰已消退 · 待人工核实",
+            "first_observed_ms": BASE,
+            "hit_frames": 1,
+            "peak_score": 0.8,
+            "first_people": {
+                "clear": True, "available": True, "person_candidate": False,
+                "boxes": [], "stable": 0, "obstructed": False, "frame_ok": True,
+            },
+            "roles": {},
+            "missing_reason": "",
+            "comparison": None,
+            "deliveries": values,
+            "delivery_details": {},
+            "human_actions": [],
+        }
+
+    def test_archive_delivery_keeps_feishu_recapture_and_map_separate(self):
+        recapture = SimpleNamespace(status="accepted", detail="platform_accepted", attempts=1)
+        model = SimpleNamespace(status="accepted", detail="observed", attempts=1)
+        self.assertEqual(_archive_delivery("recapture", recapture),
+                         ("accepted", "platform_accepted"))
+        self.assertEqual(_archive_delivery("recapture_map", model),
+                         ("returned", "observed"))
+
+    def test_recapture_feishu_only_never_claims_model_returned(self):
+        detail = record_detail_text(self.manifest(recapture="accepted"))
+        self.assertIn("通知：平台已受理", detail)
+        self.assertIn("复拍图片：平台已受理", detail)
+        self.assertIn("模型：未发起", detail)
+        self.assertNotIn("模型：已返回", detail)
+        self.assertNotIn("仅本地", detail)
+        markers = record_markers(self.manifest(recapture="accepted"))
+        self.assertIn("已通知", markers)
+        self.assertIn("未分析：未发起", markers)
+
+    def test_recapture_map_only_never_claims_feishu_delivery(self):
+        detail = record_detail_text(self.manifest(recapture_map="returned"))
+        self.assertIn("通知：未发起", detail)
+        self.assertIn("模型：已返回", detail)
+        self.assertNotIn("复拍图片：", detail)
+
+    def test_recapture_both_channels_and_both_disabled(self):
+        both = record_detail_text(self.manifest(
+            recapture="accepted", recapture_map="returned"))
+        self.assertIn("通知：平台已受理", both)
+        self.assertIn("复拍图片：平台已受理", both)
+        self.assertIn("模型：已返回", both)
+        neither = record_detail_text(self.manifest())
+        self.assertIn("通知：未发起", neither)
+        self.assertIn("模型：未发起", neither)
+        self.assertNotIn("复拍图片：", neither)
+
+    def test_notification_statuses_are_distinct_and_do_not_hide_partial_failure(self):
+        partial = self.manifest(feishu_card="accepted", feishu_photo="failed")
+        partial["delivery_details"] = {"feishu_photo": {"detail": "expired_or_revoked"}}
+        detail = record_detail_text(partial)
+        self.assertIn("通知：部分失败", detail)
+        self.assertIn("飞书卡片：平台已受理", detail)
+        self.assertIn("飞书图片：失败（已过期或撤权）", detail)
+        attempted = record_detail_text(self.manifest(feishu_text="attempted"))
+        self.assertIn("通知：已尝试", attempted)
+        self.assertIn("飞书文字：已尝试", attempted)
+        self.assertNotIn("仅本地", attempted)
+        unknown = record_detail_text(self.manifest(feishu_photo="unknown"))
+        self.assertIn("通知：结果未知", unknown)
+        self.assertIn("飞书图片：结果未知", unknown)
+        blocked = self.manifest(map_analysis="blocked")
+        blocked["delivery_details"] = {"map_analysis": {"detail": "map_key_missing"}}
+        blocked_detail = record_detail_text(blocked)
+        self.assertIn("模型：未分析（缺少有效 MAP 密钥）", blocked_detail)
+        for internal in ("failed", "attempted", "unknown"):
+            self.assertNotIn(internal, blocked_detail)
+
+    def test_legacy_recapture_returned_is_unverified_not_rewritten(self):
+        record = self.manifest(recapture="returned")
+        before = json.dumps(record, ensure_ascii=False, sort_keys=True)
+        detail = record_detail_text(record)
+        self.assertIn("通知：结果未核实", detail)
+        self.assertIn("复拍图片：结果未核实（旧记录）", detail)
+        self.assertIn("模型：未发起", detail)
+        self.assertNotIn("模型：已返回", detail)
+        self.assertNotIn("仅本地", detail)
+        markers = record_markers(record)
+        self.assertIn("复拍图结果未核实", markers)
+        self.assertNotIn("仅本地", markers)
+        self.assertEqual(before, json.dumps(record, ensure_ascii=False, sort_keys=True))
 
 
 if __name__ == "__main__":

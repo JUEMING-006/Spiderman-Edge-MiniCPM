@@ -22,10 +22,14 @@ from spiderman.notifications.feishu_scope import Scope
 from spiderman.notifications.watch_card import (
     EVENT_ACTIONS,
     EVENT_VERSION,
+    HISTORY_ACTIONS,
+    HISTORY_VERSION,
     event_card,
+    history_card,
     private_action,
     private_control,
     private_event_control,
+    private_history_control,
     watch_card,
 )
 
@@ -910,6 +914,106 @@ class AutoEventTests(unittest.TestCase):
             active.id, other_clock.now + 10000, manual=True)
         self.assertIsNone(token)
         self.assertEqual(reason, "not_recovered")
+
+
+class HistoryCardTests(unittest.TestCase):
+    def setUp(self):
+        self.binding = dict(
+            app_id="cli_example", tenant_key="test", max_age_ms=60000,
+            scope=Scope("ou_test", "oc_test", "p2p", "edge", "watch"),
+        )
+        self.records = ("INC-1a2b3c4d", "INC-deadbeef")
+        self.sample = json.loads(
+            Path("examples/feishu/auto-event-v1.json").read_text("utf8"))
+        self.sample["event"]["action"]["value"] = {
+            "version": HISTORY_VERSION, "code": "fixture_history_code",
+            "command": "查看", "record": self.records[0],
+        }
+
+    def test_history_card_buttons_and_navigation_validation(self):
+        self.assertEqual(HISTORY_VERSION, "history-v1")
+        self.assertEqual(HISTORY_ACTIONS,
+                         ("查看", "上一条", "下一条", "返回列表", "返回状态"))
+        buttons = (
+            ("查看 1", "查看", self.records[0]),
+            ("下一条", "下一条", self.records[1]),
+            ("返回列表", "返回列表", ""),
+            ("返回状态", "返回状态", ""),
+        )
+        card = history_card("本地留证 · 共 2 条", "fixture_history_code", buttons)
+        self.assertEqual(card["header"]["title"]["content"], "本地留证")
+        self.assertEqual(card["config"], {"update_multi": True, "enable_forward": False})
+        rendered = [b for e in card["elements"] if e["tag"] == "action" for b in e["actions"]]
+        self.assertEqual([b["text"]["content"] for b in rendered],
+                         ["查看 1", "下一条", "返回列表", "返回状态"])
+        for button, expected in zip(rendered, buttons):
+            self.assertEqual(button["value"], {
+                "version": "history-v1", "code": "fixture_history_code",
+                "command": expected[1], "record": expected[2],
+            })
+        for args in (
+            ("", "code", (("返回列表", "返回列表", ""),)),
+            ("摘要", "bad code", (("返回列表", "返回列表", ""),)),
+            ("摘要", "code", ()),
+            ("摘要", "code", (("查看", "查看", "INC-1234"),)),
+            ("摘要", "code", (("返回列表", "返回列表", self.records[0]),)),
+            ("摘要", "code", (("查看", "查看", self.records[0]),
+                              ("查看", "查看", self.records[0]))),
+            ("摘要", "code", (("打开网页", "打开网页", ""),)),
+        ):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                history_card(*args)
+
+    def test_history_callback_binds_message_code_and_visible_records(self):
+        result = private_history_control(
+            self.sample, now_ms=1100, message_id="om_example",
+            code="fixture_history_code", records=self.records, **self.binding)
+        self.assertEqual(result, ("om_example", 1000, "查看",
+                                  "fixture_history_code", self.records[0]))
+        for mutate in (
+            lambda d: d["header"].update(create_time="70000"),
+            lambda d: d["header"].update(create_time="1500"),
+            lambda d: d["event"]["context"].update(open_message_id="om_other"),
+            lambda d: d["event"]["action"].update(tag="url"),
+            lambda d: d["event"]["action"]["value"].update(command="删除事件"),
+            lambda d: d["event"]["action"]["value"].update(version="event-v1"),
+            lambda d: d["event"]["action"]["value"].update(code="other"),
+            lambda d: d["event"]["action"]["value"].update(record="INC-00000000"),
+            lambda d: d["event"]["action"]["value"].update(extra=1),
+            lambda d: d["event"]["action"]["value"].pop("record"),
+            lambda d: d.update(schema="1.0"),
+        ):
+            data = json.loads(json.dumps(self.sample))
+            mutate(data)
+            with self.subTest(data=data), self.assertRaises(ValueError):
+                private_history_control(
+                    data, now_ms=1100, message_id="om_example",
+                    code="fixture_history_code", records=self.records,
+                    **self.binding)
+        for path, value in (
+            ("header", {"app_id": "cli_other"}),
+            ("header", {"tenant_key": "other"}),
+            ("event.operator", {"tenant_key": "other"}),
+            ("event.operator", {"open_id": "ou_other"}),
+            ("event.context", {"open_chat_id": "oc_other"}),
+        ):
+            data = json.loads(json.dumps(self.sample))
+            target = data
+            for key in path.split("."):
+                target = target[key]
+            target.update(value)
+            with self.subTest(path=path, value=value), \
+                    self.assertRaises(PermissionError):
+                private_history_control(
+                    data, now_ms=1100, message_id="om_example",
+                    code="fixture_history_code", records=self.records,
+                    **self.binding)
+        back = json.loads(json.dumps(self.sample))
+        back["event"]["action"]["value"].update(command="返回列表", record="")
+        self.assertEqual(private_history_control(
+            back, now_ms=1100, message_id="om_example",
+            code="fixture_history_code", records=self.records, **self.binding)[2],
+            "返回列表")
 
 
 class EventCardTests(unittest.TestCase):

@@ -236,4 +236,4 @@ if __name__ == "__main__":
                reuse_map_session=args.reuse_map_session, map_persist=args.map_persist)
     else:
         install(args.include_sdk, args.full_sdk)
-    print("工作室值守已安装，请从板端首页打开。")
+    print("工作室巡隙智检已安装，请从板端首页打开。")

@@ -362,7 +362,7 @@ class Panel:
         self.last = key
         frame = Image.new("RGB", (480, 320), BG)
         draw = ImageDraw.Draw(frame)
-        draw.text((24, 19), "工作室值守", font=self.fonts[24], fill="white")
+        draw.text((24, 19), "工作室巡隙智检", font=self.fonts[24], fill="white")
         draw.text((456, 23), grants or "远程媒体关", anchor="ra", font=self.fonts[20], fill=MUTED)
         draw.text((24, 64), state, font=self.fonts[20],
                   fill=MINT if state == "飞书已连接" else "#ffc271")

@@ -36,8 +36,9 @@ else:
 from spiderman.notifications.feishu_input import private_audio, private_text
 from spiderman.notifications.feishu_scope import Scope
 from spiderman.notifications.watch_card import (
-    ACCESS_BUTTONS, EVENT_ACTIONS, EVENT_VERSION, INSPECTION_CONFIRM,
-    private_control, private_event_control,
+    ACCESS_BUTTONS, EVENT_ACTIONS, EVENT_VERSION, HISTORY_ACTIONS,
+    HISTORY_VERSION, INSPECTION_CONFIRM, history_card, private_control,
+    private_event_control, private_history_control,
 )
 
 
@@ -79,7 +80,7 @@ def _archive_delivery(channel, state):
         if status == "unknown":
             return "unknown", detail or "unknown"
         return "not_played", detail or "skipped"
-    if channel in ("map_analysis", "safe_recapture", "recapture", "recapture_map"):
+    if channel in ("map_analysis", "safe_recapture", "recapture_map"):
         if attempts == 0 and status == "pending":
             return "not_attempted", ""
         if status == "pending":
@@ -180,6 +181,38 @@ class SentMenu:
 
 
 @dataclass(frozen=True)
+class HistoryCard:
+    summary: str
+    buttons: tuple
+    records: tuple = ()
+    title: str = "本地留证"
+    patch: bool = False
+    deadline: float = 0
+
+    def card(self, code):
+        return history_card(self.summary, code, self.buttons, title=self.title)
+
+
+@dataclass(frozen=True)
+class SentHistory:
+    card: HistoryCard
+    message_id: str
+    code: str
+    generation: int
+    expires: float
+
+    @property
+    def records(self):
+        return self.card.records
+
+
+@dataclass(frozen=True)
+class HistoryCommand:
+    command: str
+    record_id: str = ""
+
+
+@dataclass(frozen=True)
 class EventCommand:
     command: str
     event_id: str
@@ -245,18 +278,19 @@ class Commands:
         except Exception:
             pass
 
-    def take(self, payload, now, *, sent=None, epoch=None, event_cards=None):
+    def take(self, payload, now, *, sent=None, epoch=None, event_cards=None, history=None):
         header = payload.get("header") if isinstance(payload, dict) else None
         if not isinstance(header, dict):
             return None
-        event_command = None
+        special = None
+        text = ""
         try:
             if header.get("event_type") == "card.action.trigger":
                 event = payload.get("event") if isinstance(payload.get("event"), dict) else {}
                 action = event.get("action") if isinstance(event.get("action"), dict) else {}
                 value = action.get("value") if isinstance(action.get("value"), dict) else {}
-                is_event = value.get("version") == EVENT_VERSION
-                if is_event:
+                version = value.get("version")
+                if version == EVENT_VERSION:
                     if not event_cards:
                         return None
                     code = value.get("code")
@@ -269,7 +303,15 @@ class Commands:
                     if text not in EVENT_ACTIONS:
                         return None
                     mid = "edge-event:" + header["event_id"]
-                    event_command = EventCommand(text, event_id)
+                    special = EventCommand(text, event_id)
+                elif version == HISTORY_VERSION:
+                    if not history or history.expires <= time.monotonic():
+                        return None
+                    mid, at, command, code, record = private_history_control(
+                        payload, now_ms=now, message_id=history.message_id,
+                        code=history.code, records=history.records, **self.binding)
+                    special = HistoryCommand(command, record)
+                    mid = "edge-history:" + header["event_id"]
                 else:
                     if not sent:
                         return None
@@ -284,7 +326,7 @@ class Commands:
                             return None
                         text = "确认巡检 " + sent.menu.confirmation
                     mid = "edge-button:" + header["event_id"]
-                    event_command = None
+                    special = None
             else:
                 mid, at, text = private_text(payload, now_ms=now, **self.binding)
                 if text in ACCESS_BUTTONS:
@@ -305,7 +347,7 @@ class Commands:
                                        (at,)).rowcount:
                     return None
         self.last_at = at
-        return event_command if event_command is not None else text
+        return special if special is not None else text
 
 
 class Monitor:
@@ -1511,16 +1553,14 @@ class Monitor:
         if self.archive is None:
             self.send("本地留证未启用。")
             return
-        if text == "留证详情":
-            self.send("发送「留证详情 <编号或序号>」查看单条记录。")
-            return
+        patch = bool(getattr(self, "_card_origin", False))
         arg = ""
         for prefix in ("留证详情", "查看留证", "本地留证", "事件留证", "事件历史", "留证"):
             if text.startswith(prefix) and text != prefix:
                 arg = text[len(prefix):].strip()
                 break
         if not arg:
-            self.send(self.archive.history_text())
+            self._history_list_card(patch=patch)
             return
         record = None
         if arg.isdigit():
@@ -1531,9 +1571,64 @@ class Monitor:
         else:
             record = self.archive.find_record(arg)
         if record is None:
-            self.send("未找到该留证编号。发送「查看留证」查看最近记录。")
+            self._history_list_card(patch=patch, notice="未找到该留证记录或已清空。\n")
             return
-        self.send(self.archive.record_detail_text(record.get("id", "")))
+        self._history_detail_card(record.get("id", ""), patch=patch)
+
+    def _history_list_card(self, *, patch=False, notice=""):
+        if self.archive is None or not getattr(self.archive, "available", False):
+            self.send("本地留证未启用。")
+            return
+        total, rows = self.archive.history_items(limit=5)
+        summary = notice + ("本地留证：暂无记录。" if not rows
+                            else f"本地留证 · 共 {total} 条\n点下方条目查看详情。")
+        buttons = []
+        for record, line in rows:
+            rid = record.get("id")
+            if isinstance(rid, str) and rid:
+                buttons.append((line, "查看", rid))
+        buttons.append(("返回状态", "返回状态", ""))
+        allowed = tuple(record.get("id") for record, _ in rows
+                        if isinstance(record.get("id"), str))
+        self._send_history_card(HistoryCard(summary, tuple(buttons), allowed, patch=patch))
+
+    def _history_detail_card(self, record_id, *, patch=False, notice=""):
+        if self.archive is None or not getattr(self.archive, "available", False):
+            self.send("本地留证未启用。")
+            return
+        record = self.archive.find_record(record_id) if isinstance(record_id, str) else None
+        if record is None:
+            self._history_list_card(patch=patch, notice=notice or "未找到该留证记录或已清空。\n")
+            return
+        records = self.archive.recent_records(10)
+        ids = [item.get("id") for item in records if isinstance(item.get("id"), str)]
+        if record_id not in ids:
+            ids.insert(0, record_id)
+        index = ids.index(record_id)
+        buttons = []
+        if index > 0:
+            buttons.append(("上一条", "上一条", ids[index - 1]))
+        if index + 1 < len(ids):
+            buttons.append(("下一条", "下一条", ids[index + 1]))
+        buttons.extend((("返回列表", "返回列表", ""), ("返回状态", "返回状态", "")))
+        summary = notice + self.archive.record_detail_text(record_id)
+        self._send_history_card(HistoryCard(summary, tuple(buttons), tuple(ids), patch=patch))
+
+    def _send_history_card(self, card):
+        if self.menu:
+            self.menu(card)
+        else:
+            self.send(card.summary)
+
+    def handle_history_command(self, command, record_id, now):
+        if command == "返回状态":
+            self.show_status(patch=True)
+            return
+        if command == "返回列表":
+            self._history_list_card(patch=True)
+            return
+        if command in ("查看", "上一条", "下一条"):
+            self._history_detail_card(record_id, patch=True)
 
     def _clear_history(self):
         if self.archive is None:
@@ -3657,6 +3752,7 @@ class Link:
         self.started = time.monotonic()
         self.sdk_ms = self.online_ms = None
         self.sent_menu = None
+        self.sent_history = None
         self.status_message_id = None
         self.last_photo = {}
         self.event_cards = {}
@@ -3690,6 +3786,24 @@ class Link:
                     or event.get("context", {}).get("open_message_id") != entry.get("message_id")
                     or value.get("command") not in EVENT_ACTIONS):
                 return {"type": "warning", "content": "事件卡片已失效，请查看最新卡片或发送「状态」"}
+            if not self.receive(payload):
+                return {"type": "warning", "content": "连接中断，请重新查询状态"}
+            return {"type": "info", "content": "请求已收到，请以私聊回复为准"}
+        if isinstance(value, dict) and value.get("version") == HISTORY_VERSION:
+            if not self.connected():
+                return {"type": "warning", "content": "连接中断，请重新查询状态"}
+            history = self.sent_history
+            command = value.get("command")
+            record = value.get("record")
+            if (not isinstance(history, SentHistory)
+                    or history.generation != self.output.disconnects
+                    or history.expires <= time.monotonic()
+                    or command not in HISTORY_ACTIONS
+                    or value.get("code") != history.code
+                    or event.get("context", {}).get("open_message_id") != history.message_id
+                    or (record not in history.records if command in ("查看", "上一条", "下一条")
+                        else record != "")):
+                return {"type": "warning", "content": "留证卡片已失效，请重新发送「查看留证」"}
             if not self.receive(payload):
                 return {"type": "warning", "content": "连接中断，请重新查询状态"}
             return {"type": "info", "content": "请求已收到，请以私聊回复为准"}
@@ -3891,10 +4005,39 @@ class Link:
             if receipt.status == "accepted" and valid():
                 self.sent_menu = SentMenu(item, receipt.message_id, code, generation,
                                           item.deadline or time.monotonic()+900)
+                self.sent_history = None
             elif receipt.status == "failed" and valid():
                 fallback = ("\n卡片未送达，同意请发「确认巡检 " + item.confirmation + "」"
                             if item.confirmation else "\n可发送「" + "」「".join(item.actions) + "」")
                 receipt = self.output.send_text(self.chat, "【松果独立值守】" + item.summary + fallback)
+        elif isinstance(item, HistoryCard):
+            code = secrets.token_urlsafe(16)
+            card = item.card(code)
+            receipt = None
+            if (item.patch and self.status_message_id
+                    and callable(getattr(self.output, "update_card", None))):
+                updated = self.output.update_card(self.status_message_id, card)
+                if getattr(updated, "status", None) == "accepted":
+                    receipt = updated
+                elif getattr(updated, "status", None) == "unknown":
+                    self.output.send_text(
+                        self.chat,
+                        "【松果独立值守】留证卡片刷新未确认，请重新发送「查看留证」。")
+                    return
+            if receipt is None:
+                receipt = self.output.send_card(self.chat, card)
+                if (receipt.status == "accepted" and isinstance(receipt.message_id, str)
+                        and receipt.message_id):
+                    self.status_message_id = receipt.message_id
+            if receipt.status == "accepted" and valid():
+                message_id = receipt.message_id or self.status_message_id
+                if isinstance(message_id, str) and message_id:
+                    self.sent_history = SentHistory(
+                        item, message_id, code, generation,
+                        item.deadline or time.monotonic() + 900)
+                    self.sent_menu = None
+            elif receipt.status == "failed" and valid():
+                receipt = self.output.send_text(self.chat, "【松果独立值守】" + item.summary)
         elif isinstance(item, tuple):
             jpeg, permitted = item
             began = time.monotonic()
@@ -3980,6 +4123,7 @@ class Link:
         if self.output and self.generation != self.output.disconnects:
             self.generation = self.output.disconnects
             self.event_cards.clear()
+            self.sent_history = None
             monitor.close()
         if not self.connected():
             monitor.close()
@@ -4007,13 +4151,19 @@ class Link:
                 return
             text = commands.take(payload, now, epoch=monitor.menu_epoch,
                                  sent=sent if sent and sent.generation == generation else None,
-                                 event_cards=self.event_cards)
+                                 event_cards=self.event_cards,
+                                 history=(self.sent_history
+                                          if self.sent_history
+                                          and self.sent_history.generation == generation
+                                          else None))
             header = payload.get("header") if isinstance(payload, dict) else None
             from_card = (isinstance(header, dict)
                          and header.get("event_type") == "card.action.trigger")
             if isinstance(text, EventCommand):
                 monitor.handle_event_command(text.command, text.event_id,
                                              commands.scope.actor, now)
+            elif isinstance(text, HistoryCommand):
+                monitor.handle_history_command(text.command, text.record_id, now)
             elif text is REFRESH_MENU:
                 monitor.show_status("状态或授权已变化，未执行原操作。\n", patch=from_card)
             elif text:

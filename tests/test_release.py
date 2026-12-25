@@ -115,8 +115,9 @@ class ReleaseTests(unittest.TestCase):
                     with self.subTest(name=name, variant=variant), self.assertRaises(ValueError):
                         self.check_entry(variant, original)
                 self.check_entry(name, original)
-        self.assertEqual((ROOT / "board/edge/icon.png").read_bytes(),
-                         (ROOT / "assets/branding/icon-512.png").read_bytes())
+        board_icon = (ROOT / "board/edge/icon.png").read_bytes()
+        self.assertEqual(int.from_bytes(board_icon[16:20], "big"), 112)
+        self.assertEqual(int.from_bytes(board_icon[20:24], "big"), 112)
 
     def test_brand_manifest_covers_assets_without_listing_itself(self):
         folder = ROOT / "assets/branding"

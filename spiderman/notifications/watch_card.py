@@ -179,3 +179,109 @@ def private_event_control(payload, *, now_ms, app_id, tenant_key, scope, max_age
     if mid != message_id or value["code"] != code or value["event"] != event:
         raise ValueError("event action does not match this card")
     return mid, created, value["command"], value["code"], value["event"]
+
+
+# Local incident history uses its own card version and fixed navigation actions.
+# The visible summary stays short; record IDs live only in button values.
+HISTORY_VERSION = "history-v1"
+HISTORY_ACTIONS = ("查看", "上一条", "下一条", "返回列表", "返回状态")
+_HISTORY_RECORD = re.compile(r"INC-[0-9a-f]{8}\Z")
+
+
+def _history_record(value):
+    return isinstance(value, str) and _HISTORY_RECORD.fullmatch(value) is not None
+
+
+def history_card(summary, code, buttons, *, title="本地留证"):
+    """Build a bound history-v1 card with clickable record navigation."""
+    def plain(text):
+        return {"tag": "plain_text", "content": text}
+
+    if not isinstance(summary, str) or not summary.strip():
+        raise ValueError("missing history summary")
+    if not _identifier(code):
+        raise ValueError("invalid history card code")
+    if isinstance(buttons, (str, bytes)):
+        raise ValueError("invalid history buttons")
+    try:
+        buttons = tuple(buttons)
+    except TypeError:
+        raise ValueError("invalid history buttons") from None
+    if not buttons:
+        raise ValueError("missing history buttons")
+    rendered = []
+    seen = set()
+    for item in buttons:
+        if not isinstance(item, (tuple, list)) or len(item) != 3:
+            raise ValueError("invalid history button")
+        label, command, record = item
+        if (not isinstance(label, str) or not label.strip()
+                or command not in HISTORY_ACTIONS):
+            raise ValueError("invalid history button")
+        if command in ("查看", "上一条", "下一条"):
+            if not _history_record(record):
+                raise ValueError("invalid history record")
+        elif record != "":
+            raise ValueError("history navigation must not carry a record")
+        key = (command, record)
+        if key in seen:
+            raise ValueError("duplicate history button")
+        seen.add(key)
+        rendered.append({
+            "tag": "button", "text": plain(label),
+            "value": {"version": HISTORY_VERSION, "code": code,
+                      "command": command, "record": record},
+        })
+    return {
+        "config": {"update_multi": True, "enable_forward": False},
+        "header": {"template": "blue", "title": plain(title)},
+        "elements": [
+            {"tag": "div", "text": plain(summary)},
+            *({"tag": "action", "actions": rendered[i:i + 3]}
+              for i in range(0, len(rendered), 3)),
+            {"tag": "div", "text": plain("仅查看本地留证，不取景、不发图、不调用模型。")},
+        ],
+    }
+
+
+def private_history_control(payload, *, now_ms, app_id, tenant_key, scope, max_age_ms,
+                            message_id, code, records):
+    """Validate one history-v1 callback bound to its card, code and record set."""
+    if (type(now_ms) is not int or now_ms < 0
+            or type(max_age_ms) is not int or max_age_ms <= 0
+            or not _identifier(message_id) or not _identifier(code)):
+        raise ValueError("invalid history callback binding")
+    allowed = tuple(item for item in records if _history_record(item))
+    header = _object(payload, "header")
+    body = _object(payload, "event")
+    operator = _object(body, "operator")
+    context = _object(body, "context")
+    action = _object(body, "action")
+    value = _object(action, "value")
+    mid = context.get("open_message_id")
+    created = _timestamp(header.get("create_time"))
+    if 10**15 <= created < 10**16:
+        created //= 1000
+    if (payload.get("schema") != "2.0" or header.get("event_type") != "card.action.trigger"
+            or not _identifier(header.get("event_id")) or not _identifier(mid)
+            or not created <= now_ms < created + max_age_ms):
+        raise ValueError("invalid or expired history callback")
+    if (header.get("app_id") != app_id or header.get("tenant_key") != tenant_key
+            or operator.get("tenant_key") != tenant_key or operator.get("open_id") != scope.actor
+            or scope.chat_type != "p2p" or context.get("open_chat_id") != scope.chat_id):
+        raise PermissionError("history callback outside bound chat")
+    if (action.get("tag") != "button"
+            or set(value) != {"version", "code", "command", "record"}
+            or value["version"] != HISTORY_VERSION
+            or value["command"] not in HISTORY_ACTIONS
+            or not _identifier(value["code"])):
+        raise ValueError("invalid history action")
+    record = value["record"]
+    if value["command"] in ("查看", "上一条", "下一条"):
+        if not _history_record(record) or record not in allowed:
+            raise ValueError("history record does not match this card")
+    elif record != "":
+        raise ValueError("history navigation must not carry a record")
+    if mid != message_id or value["code"] != code:
+        raise ValueError("history action does not match this card")
+    return mid, created, value["command"], value["code"], record

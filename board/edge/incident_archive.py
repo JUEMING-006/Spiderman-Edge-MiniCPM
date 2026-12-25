@@ -36,8 +36,8 @@ DELIVERY_CHANNELS = (
     "record", "feishu_text", "feishu_card", "feishu_photo", "map_analysis",
     "safe_recapture", "recapture", "recapture_map", "voice",
 )
-_FEISHU_CHANNELS = ("feishu_text", "feishu_card", "feishu_photo")
-_MAP_CHANNELS = ("map_analysis", "safe_recapture", "recapture", "recapture_map")
+_FEISHU_CHANNELS = ("feishu_text", "feishu_card", "feishu_photo", "recapture")
+_MAP_CHANNELS = ("map_analysis", "safe_recapture", "recapture_map")
 HUMAN_ACTIONS = ("我来处理", "申请复查", "停止播报", "已核实", "误报")
 _RECORD_ID = re.compile(r"INC-[0-9a-f]{8}\Z")
 _SAFE_CODE = re.compile(r"[A-Za-z0-9_.:-]{1,64}\Z")
@@ -164,6 +164,12 @@ def _stamp(value):
                          time.gmtime(value / 1000 + 8 * 3600)) + " 北京时间"
 
 
+def _short_stamp(value):
+    if not _valid_time(value):
+        return "时间不明"
+    return time.strftime("%m-%d %H:%M", time.gmtime(value / 1000 + 8 * 3600))
+
+
 def _delivery_group(channel):
     if channel == "record":
         return "record"
@@ -220,20 +226,142 @@ def _human_conclusion(record):
     return conclusion
 
 
+_STATUS_TEXT = {
+    "not_attempted": "未发起",
+    "blocked": "已拦截",
+    "attempted": "已尝试",
+    "accepted": "平台已受理",
+    "failed": "失败",
+    "unknown": "结果未知",
+    "returned": "模型已返回",
+    "played": "已播报（未核实出声）",
+    "not_played": "未播报",
+    "queued": "待写入",
+    "written": "已写入",
+}
+_FEISHU_LABELS = (
+    ("feishu_card", "飞书卡片"),
+    ("feishu_photo", "飞书图片"),
+    ("recapture", "复拍图片"),
+    ("feishu_text", "飞书文字"),
+)
+_MAP_LABELS = (
+    ("map_analysis", "MAP 分析"),
+    ("safe_recapture", "安全补采"),
+    ("recapture_map", "复拍 MAP"),
+)
+
+
+def _delivery_reason(details, channel):
+    entry = details.get(channel) if isinstance(details, dict) else None
+    if not isinstance(entry, dict):
+        return ""
+    detail = entry.get("detail") or ""
+    if (not isinstance(detail, str) or not detail
+            or detail in ("unknown", "failed", "pending", "not_attempted",
+                          "blocked", "attempted", "accepted", "returned")):
+        return ""
+    return _detail_label(detail)
+
+
+def _status_text(status, reason=""):
+    text = _STATUS_TEXT.get(status, "结果未知")
+    if status in ("blocked", "failed") and reason:
+        text += "（" + reason + "）"
+    return text
+
+
+def _feishu_summary(record):
+    deliveries = record.get("deliveries") if isinstance(record.get("deliveries"), dict) else {}
+    details = record.get("delivery_details") if isinstance(
+        record.get("delivery_details"), dict) else {}
+    legacy_recapture = deliveries.get("recapture") == "returned"
+    states = []
+    lines = []
+    for channel, label in _FEISHU_LABELS:
+        status = deliveries.get(channel, "not_attempted")
+        if channel == "recapture" and legacy_recapture:
+            lines.append(f"{label}：结果未核实（旧记录）")
+            states.append("unknown")
+            continue
+        if status == "not_attempted":
+            continue
+        lines.append(f"{label}：" + _status_text(status, _delivery_reason(details, channel)))
+        states.append(status)
+    if not states:
+        return "通知：未发起", []
+    accepted = "accepted" in states
+    bad = any(status in ("failed", "unknown") for status in states)
+    if accepted and bad:
+        summary = "部分失败"
+    elif legacy_recapture and not accepted:
+        summary = "结果未核实"
+    elif accepted:
+        summary = "平台已受理"
+    elif "unknown" in states:
+        summary = "结果未知"
+    elif "failed" in states:
+        summary = "失败"
+    elif "attempted" in states:
+        summary = "已尝试"
+    elif "blocked" in states:
+        summary = "已拦截"
+    else:
+        summary = "未发起"
+    return "通知：" + summary, lines
+
+
+def _map_summary(record):
+    deliveries = record.get("deliveries") if isinstance(record.get("deliveries"), dict) else {}
+    details = record.get("delivery_details") if isinstance(
+        record.get("delivery_details"), dict) else {}
+    states = []
+    reasons = []
+    for channel, _ in _MAP_LABELS:
+        status = deliveries.get(channel, "not_attempted")
+        if status == "not_attempted":
+            continue
+        states.append(status)
+        reason = _delivery_reason(details, channel)
+        if reason:
+            reasons.append((status, reason))
+    if not states:
+        return "模型：未发起"
+    if "returned" in states and any(status in ("failed", "unknown") for status in states):
+        summary = "部分失败"
+    elif "returned" in states:
+        summary = "已返回"
+    elif "attempted" in states:
+        summary = "已尝试"
+    elif "blocked" in states:
+        reason = next((reason for status, reason in reasons if status == "blocked"), "")
+        summary = "未分析" + (f"（{reason}）" if reason else "")
+    elif "failed" in states:
+        summary = "失败"
+    elif "unknown" in states:
+        summary = "结果未知"
+    else:
+        summary = "未发起"
+    return "模型：" + summary
+
+
 def record_markers(record):
     """Fixed markers for one manifest; never claims phone receipt or user confirmation."""
     deliveries = record.get("deliveries") if isinstance(record.get("deliveries"), dict) else {}
     markers = []
     feishu_sent = any(deliveries.get(name) == "accepted" for name in _FEISHU_CHANNELS)
-    feishu_attempted = any(deliveries.get(name) in ("attempted", "accepted", "failed", "unknown")
-                           for name in _FEISHU_CHANNELS)
+    feishu_touched = any(deliveries.get(name) not in (None, "not_attempted")
+                         for name in _FEISHU_CHANNELS)
+    map_touched = any(deliveries.get(name) not in (None, "not_attempted")
+                      for name in _MAP_CHANNELS)
+    legacy_recapture = deliveries.get("recapture") == "returned"
     map_returned = any(deliveries.get(name) == "returned" for name in _MAP_CHANNELS)
-    map_attempted = any(deliveries.get(name) in ("attempted", "returned", "failed", "unknown")
-                        for name in _MAP_CHANNELS)
     if feishu_sent:
         markers.append("已通知")
-    if not feishu_attempted and not map_attempted:
+    if not feishu_touched and not map_touched and not legacy_recapture:
         markers.append("仅本地")
+    if legacy_recapture:
+        markers.append("复拍图结果未核实")
     if map_returned:
         markers.append("模型已返回")
     else:
@@ -248,7 +376,7 @@ def record_markers(record):
                 reason = detail or status
                 break
         if not reason:
-            reason = record.get("missing_reason") or "not_attempted"
+            reason = "not_attempted"
         markers.append("未分析：" + _detail_label(reason))
     conclusion = _human_conclusion(record)
     if conclusion:
@@ -310,74 +438,55 @@ def _comparison_status(record):
     return "对照不足"
 
 
-def _visible_markers(record):
-    return "、".join("飞书已受理" if item == "已通知" else item
-                    for item in record_markers(record))
-
-
 def record_detail_text(record):
     if not isinstance(record, dict):
         return "未找到该留证记录。"
-    rid = record.get("id", "")
     lines = [
-        f"本地留证 {rid}",
-        "类别：" + ("疑似火焰" if record.get("kind") == "fire" else "疑似烟雾")
-        + " · 状态：" + _display_state(record),
-        f"原采集：{_stamp(record.get('first_observed_ms'))} · 命中 {record.get('hit_frames', 0)} 帧",
+        "留证详情 · " + _display_state(record),
+        "时间：" + _short_stamp(record.get("first_observed_ms")),
     ]
+    hit = record.get("hit_frames", 0)
+    peak = record.get("peak_score")
+    if isinstance(peak, (int, float)) and not isinstance(peak, bool):
+        lines.append(f"命中：{hit} 帧 · 峰值 {peak:.2f}")
+    else:
+        lines.append(f"命中：{hit} 帧")
     people = record.get("first_people") if isinstance(record.get("first_people"), dict) else {}
     clear = bool(people.get("clear") and people.get("available")
                  and not people.get("person_candidate") and not people.get("boxes")
                  and not people.get("stable") and not people.get("obstructed")
                  and people.get("frame_ok", True))
-    lines.append("首帧画面：" + ("无人且可见性通过" if clear else "人员或可见性未通过（仅保留指标）"))
+    lines.append("首帧：" + ("无人且可见性通过" if clear else "人员或可见性未通过（仅保留指标）"))
     missing = record.get("missing_reason")
     if missing:
-        lines.append("缺图原因：" + _missing_label(missing))
-    pre = record.get("pre") if isinstance(record.get("pre"), list) else []
+        lines.append("缺图：" + _missing_label(missing))
     roles = record.get("roles") if isinstance(record.get("roles"), dict) else {}
     role_names = [name for name in ("first", "confirmed", "recovery") if name in roles]
     role_labels = {"first": "首次", "confirmed": "确认", "recovery": "恢复"}
-    lines.append("事前对照：" + (f"{len(pre)} 帧" if pre else "无"))
-    lines.append("已保存图像角色：" + ("、".join(role_labels[n] for n in role_names) if role_names else "无"))
-    comparison = record.get("comparison")
-    if isinstance(comparison, dict) and comparison.get("reliable") is True:
-        lines.append("恢复对比：" + _comparison_status(record) + " · " + _delta_text(comparison.get("delta")))
-    else:
-        lines.append("恢复对比：" + _comparison_status(record))
-    deliveries = record.get("deliveries") if isinstance(record.get("deliveries"), dict) else {}
-    details = record.get("delivery_details") if isinstance(record.get("delivery_details"), dict) else {}
-    lines.append("通道结果：")
-    for channel in DELIVERY_CHANNELS:
-        status = deliveries.get(channel, "not_attempted")
-        if status == "not_attempted":
-            continue
-        label = DELIVERY_STATUS_LABELS.get(status, "结果未知")
-        detail = ((details.get(channel) or {}).get("detail") if isinstance(
-            details.get(channel), dict) else "") or ""
-        at_ms = ((details.get(channel) or {}).get("at_ms") if isinstance(
-            details.get(channel), dict) else None)
-        suffix = "（" + _detail_label(detail) + "）" if detail else ""
-        stamp = " · " + _stamp(at_ms) if _valid_time(at_ms) else ""
-        lines.append(f"- {DELIVERY_LABELS[channel]}：{label}{suffix}{stamp}")
-    lines.append("标记：" + _visible_markers(record))
+    lines.append("图像：" + ("、".join(role_labels[n] for n in role_names) if role_names else "无"))
+    lines.append("对照：" + _comparison_status(record))
+    notify, notify_lines = _feishu_summary(record)
+    lines.append(notify)
+    lines.extend(notify_lines)
+    lines.append(_map_summary(record))
     actions = record.get("human_actions") if isinstance(record.get("human_actions"), list) else []
     if actions:
-        lines.append("人工记录：")
+        names = []
         for entry in actions[:16]:
             if not isinstance(entry, dict):
                 continue
             action = entry.get("action", "")
             if action not in HUMAN_ACTIONS:
                 continue
-            lines.append(f"- {action} · 绑定用户 · {_stamp(entry.get('at_ms'))}")
+            names.append(action)
+        lines.append("人工：" + ("、".join(names) if names else "待人工核实"))
     else:
-        lines.append("人工记录：暂无（仍待人工核实）")
+        lines.append("人工：待人工核实")
     lines.append("说明：仅描述可见变化，不自动解除预警；平台受理不等于手机实收或用户确认。")
     return "\n".join(lines)
 
 
-def history_text(records, limit=5):
+def history_items(records, limit=5):
     items = [record for record in (records or ()) if isinstance(record, dict)]
     items.sort(key=lambda item: (item.get("first_observed_ms", 0), item.get("id", "")),
                reverse=True)
@@ -386,16 +495,25 @@ def history_text(records, limit=5):
     except (TypeError, ValueError):
         limit = 5
     shown = items[:limit]
-    if not shown:
-        return "本地留证：暂无记录。"
-    lines = [f"本地留证 · 最近 {len(shown)} 条 / 共 {len(items)} 条"]
+    rows = []
     for index, record in enumerate(shown, 1):
         state = _display_state(record)
         if record.get("state") == "transient":
-            state = ("烟雾" if record.get("kind") == "smoke" else "火焰") + " · " + state
-        lines.append(f"{index}. {state} · {_stamp(record.get('first_observed_ms'))}")
-        lines.append(f"   {record.get('id', '')} · {_comparison_status(record)} · {_visible_markers(record)}")
-    lines.append("发送「留证详情 1」查看最新一条，也可用留证编号查询。")
+            state = ("疑似烟雾" if record.get("kind") == "smoke" else "疑似火焰") + " · " + state
+        line = (f"{index}. {state} · {_comparison_status(record)} · "
+                + _short_stamp(record.get("first_observed_ms")))
+        rows.append((record, line))
+    return len(items), rows
+
+
+def history_text(records, limit=5, *, hint=True):
+    total, rows = history_items(records, limit)
+    if not rows:
+        return "本地留证：暂无记录。"
+    lines = [f"本地留证 · 共 {total} 条"]
+    lines.extend(line for _, line in rows)
+    if hint:
+        lines.append("发送「留证详情 1」查看详情。")
     return "\n".join(lines)
 
 
@@ -697,8 +815,11 @@ class IncidentArchive:
             return data
         return None
 
-    def history_text(self, limit=5):
-        return history_text(self.list_records(), limit=limit)
+    def history_text(self, limit=5, *, hint=True):
+        return history_text(self.list_records(), limit=limit, hint=hint)
+
+    def history_items(self, limit=5):
+        return history_items(self.list_records(), limit=limit)
 
     def record_detail_text(self, record_id):
         record = self.find_record(record_id)

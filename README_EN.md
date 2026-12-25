@@ -1,5 +1,7 @@
 # Spiderman-Edge
 
+Studio Patrol Vision Inspection (工作室巡隙智检)
+
 [中文](README.md) · MiniCPM Spark Program S2 · Smart Hardware
 
 A studio supervisor may open a notification after a brief incident has already disappeared. Spiderman-Edge keeps time-stamped observations on a PineaCAM, optionally asks MiniCPM-V to interpret an eligible frame, and brings the evidence to a human reviewer through Feishu.

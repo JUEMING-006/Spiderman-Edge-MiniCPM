@@ -16,7 +16,7 @@ from board.edge.incident_archive import (
 )
 from board.edge.auto_events import event_summary
 from board.edge.permissions import Access, Policy
-from board.edge.service import Commands, Link, Menu, Monitor, private_control
+from board.edge.service import Commands, HistoryCard, Link, Menu, Monitor, private_control
 from spiderman.agent.minicpm import AnomalyObservation
 from spiderman.notifications.feishu_output import Receipt
 from spiderman.notifications.feishu_scope import Scope
@@ -1286,6 +1286,236 @@ class AutoRecaptureAndCallbackTests(AutoMonitorCase):
 
 
 class IncidentHistoryAndBackfillTests(AutoMonitorCase):
+    def test_history_cards_click_patch_same_card_and_navigate(self):
+        from tests.test_edge_remote import message as feishu_message
+        self.now = 1_700_000_200_000
+        for at, kind in ((self.now - 2000, "fire"), (self.now - 1000, "smoke")):
+            sample = frame(at, hazards=(kind,))
+            self.archive.observe(
+                sample, now_ms=at, round_id="round-history", source="cam1",
+                grant_version=1, armed=True, calibrated=True,
+                allow_record=True, allow_images=False,
+                people={"clear": True, "available": True, "person_candidate": False,
+                        "boxes": (), "stable": 0, "obstructed": False, "frame_ok": True},
+                scores={"fire_max": 0.8 if kind == "fire" else 0.0,
+                        "smoke_max": 0.7 if kind == "smoke" else 0.0},
+                fire_active=False, smoke_active=False,
+                hazards_available=True, event_id=None)
+        self.archive.flush()
+        records = self.archive.recent_records(10)
+        self.assertEqual([record["kind"] for record in records], ["smoke", "fire"])
+        read_calls = self.read.call_count
+        model_calls = list(self.model.calls)
+        photo_calls = self.photos.call_count
+        link = Link(CONFIG["chat_id"])
+        link.output = Mock(disconnects=0, reconnected_at=0)
+        link.output.is_connected.return_value = True
+        link.output.send_card.return_value = Receipt("accepted", "om_history_1")
+        link.output.update_card.return_value = Receipt("accepted", "om_history_1")
+        link.output.send_text.return_value = Receipt("accepted", "om_text")
+        commands = Commands(CONFIG, ":memory:", 0)
+        self.addCleanup(commands.db.close)
+        self.monitor.menu = link.send
+        link.receive(feishu_message("查看留证", at=self.now))
+        link.poll(commands, self.monitor, self.now)
+        first = link.outbox.get_nowait()[2]
+        self.assertIsInstance(first, HistoryCard)
+        self.assertFalse(first.patch)
+        self.assertIn("本地留证 · 共 2 条", first.summary)
+        self.assertNotIn("EV-", first.summary)
+        self.assertNotIn("INC-", first.summary)
+        labels = [button[0] for button in first.buttons]
+        self.assertTrue(labels[0].startswith("1. "))
+        self.assertTrue(labels[1].startswith("2. "))
+        self.assertEqual(labels[-1], "返回状态")
+        self.assertEqual(first.records, (records[0]["id"], records[1]["id"]))
+        link.deliver_one(0, time.monotonic(), first)
+        self.assertEqual(link.status_message_id, "om_history_1")
+        self.assertIsNone(link.sent_menu)
+        self.assertIsNotNone(link.sent_history)
+
+        def callback(command, record, event_id, at):
+            data = json.loads(
+                Path("examples/feishu/edge-action-v3.json").read_text("utf8"))
+            data["header"].update(event_id=event_id, create_time=str(at))
+            data["event"]["context"]["open_message_id"] = link.sent_history.message_id
+            data["event"]["action"]["value"].update(
+                version="history-v1", command=command,
+                code=link.sent_history.code, record=record)
+            return data
+
+        bad = callback("查看", "INC-00000000", "evt_h_bad", self.now + 5)
+        self.assertEqual(link.receive_button(bad)["type"], "warning")
+        link.receive(bad)
+        link.poll(commands, self.monitor, self.now + 5)
+        self.assertTrue(link.outbox.empty())
+        forwarded = callback("查看", records[0]["id"], "evt_h_forward", self.now + 6)
+        forwarded["event"]["context"]["open_message_id"] = "om_other"
+        self.assertEqual(link.receive_button(forwarded)["type"], "warning")
+        link.receive(forwarded)
+        link.poll(commands, self.monitor, self.now + 6)
+        self.assertTrue(link.outbox.empty())
+
+        data = callback("查看", records[1]["id"], "evt_h_view", self.now + 10)
+        self.assertEqual(link.receive_button(data)["type"], "info")
+        link.poll(commands, self.monitor, self.now + 10)
+        detail = link.outbox.get_nowait()[2]
+        self.assertIsInstance(detail, HistoryCard)
+        self.assertTrue(detail.patch)
+        self.assertIn("留证详情", detail.summary)
+        self.assertIn("首帧", detail.summary)
+        self.assertNotIn(records[1]["id"], detail.summary)
+        labels = [button[0] for button in detail.buttons]
+        self.assertIn("上一条", labels)
+        self.assertNotIn("下一条", labels)
+        self.assertIn("返回列表", labels)
+        self.assertIn("返回状态", labels)
+        link.deliver_one(0, time.monotonic(), detail)
+        self.assertEqual(link.output.send_card.call_count, 1)
+        self.assertEqual(link.output.update_card.call_args.args[0], "om_history_1")
+        link.receive(data)
+        link.poll(commands, self.monitor, self.now + 15)
+        self.assertTrue(link.outbox.empty())
+
+        data = callback("上一条", records[0]["id"], "evt_h_prev", self.now + 20)
+        link.receive(data)
+        link.poll(commands, self.monitor, self.now + 20)
+        previous = link.outbox.get_nowait()[2]
+        self.assertIsInstance(previous, HistoryCard)
+        self.assertTrue(previous.patch)
+        self.assertIn("留证详情", previous.summary)
+        labels = [button[0] for button in previous.buttons]
+        self.assertIn("下一条", labels)
+        self.assertNotIn("上一条", labels)
+        link.deliver_one(0, time.monotonic(), previous)
+
+        data = callback("返回列表", "", "evt_h_list", self.now + 30)
+        link.receive(data)
+        link.poll(commands, self.monitor, self.now + 30)
+        back = link.outbox.get_nowait()[2]
+        self.assertIsInstance(back, HistoryCard)
+        self.assertTrue(back.patch)
+        self.assertIn("本地留证 · 共 2 条", back.summary)
+        link.deliver_one(0, time.monotonic(), back)
+
+        data = callback("返回状态", "", "evt_h_status", self.now + 40)
+        link.receive(data)
+        link.poll(commands, self.monitor, self.now + 40)
+        status = link.outbox.get_nowait()[2]
+        self.assertIsInstance(status, Menu)
+        self.assertTrue(status.patch)
+        link.deliver_one(0, time.monotonic(), status)
+        self.assertEqual(link.output.send_card.call_count, 1)
+        self.assertGreaterEqual(link.output.update_card.call_count, 4)
+        self.assertEqual(link.output.update_card.call_args.args[0], "om_history_1")
+        self.assertIsNone(link.sent_history)
+        self.assertEqual(self.read.call_count, read_calls)
+        self.assertEqual(self.model.calls, model_calls)
+        self.assertEqual(self.photos.call_count, photo_calls)
+
+    def test_history_empty_single_and_missing_record_safe(self):
+        self.now = 1_700_000_200_000
+        cards = []
+        self.monitor.menu = cards.append
+        self.monitor.command("查看留证", self.now)
+        empty = cards[-1]
+        self.assertIsInstance(empty, HistoryCard)
+        self.assertEqual(empty.summary, "本地留证：暂无记录。")
+        self.assertEqual([button[0] for button in empty.buttons], ["返回状态"])
+        sample = frame(self.now - 1000, hazards=("fire",))
+        self.archive.observe(
+            sample, now_ms=self.now - 1000, round_id="round-history",
+            source="cam1", grant_version=1, armed=True, calibrated=True,
+            allow_record=True, allow_images=False,
+            people={"clear": True, "available": True, "person_candidate": False,
+                    "boxes": (), "stable": 0, "obstructed": False, "frame_ok": True},
+            scores={"fire_max": 0.8, "smoke_max": 0.0},
+            fire_active=False, smoke_active=False,
+            hazards_available=True, event_id=None)
+        self.archive.flush()
+        rid = self.archive.list_records()[0]["id"]
+        self.monitor.command("查看留证", self.now + 1)
+        one = cards[-1]
+        self.assertIn("本地留证 · 共 1 条", one.summary)
+        self.assertEqual(len(one.buttons), 2)
+        self.assertTrue(one.buttons[0][0].startswith("1. "))
+        self.monitor.handle_history_command("查看", rid, self.now + 2)
+        detail = cards[-1]
+        self.assertTrue(detail.patch)
+        labels = [button[0] for button in detail.buttons]
+        self.assertNotIn("上一条", labels)
+        self.assertNotIn("下一条", labels)
+        self.assertIn("返回列表", labels)
+        self.assertIn("返回状态", labels)
+        self.archive.clear_history()
+        self.monitor.handle_history_command("查看", rid, self.now + 3)
+        missing = cards[-1]
+        self.assertIsInstance(missing, HistoryCard)
+        self.assertIn("未找到该留证记录或已清空", missing.summary)
+        self.assertIn("本地留证：暂无记录。", missing.summary)
+
+    def test_history_patch_unknown_does_not_duplicate_card_and_failed_falls_back(self):
+        from tests.test_edge_remote import message as feishu_message
+        self.now = 1_700_000_200_000
+        sample = frame(self.now - 1000, hazards=("fire",))
+        self.archive.observe(
+            sample, now_ms=self.now - 1000, round_id="round-history",
+            source="cam1", grant_version=1, armed=True, calibrated=True,
+            allow_record=True, allow_images=False,
+            people={"clear": True, "available": True, "person_candidate": False,
+                    "boxes": (), "stable": 0, "obstructed": False, "frame_ok": True},
+            scores={"fire_max": 0.8, "smoke_max": 0.0},
+            fire_active=False, smoke_active=False,
+            hazards_available=True, event_id=None)
+        self.archive.flush()
+        rid = self.archive.list_records()[0]["id"]
+        link = Link(CONFIG["chat_id"])
+        link.output = Mock(disconnects=0, reconnected_at=0)
+        link.output.is_connected.return_value = True
+        link.output.send_card.return_value = Receipt("accepted", "om_history_1")
+        link.output.update_card.return_value = Receipt("unknown")
+        link.output.send_text.return_value = Receipt("accepted", "om_text")
+        commands = Commands(CONFIG, ":memory:", 0)
+        self.addCleanup(commands.db.close)
+        self.monitor.menu = link.send
+        link.receive(feishu_message("查看留证", at=self.now))
+        link.poll(commands, self.monitor, self.now)
+        first = link.outbox.get_nowait()[2]
+        link.deliver_one(0, time.monotonic(), first)
+        self.assertEqual(link.output.send_card.call_count, 1)
+
+        def callback(event_id, at):
+            data = json.loads(
+                Path("examples/feishu/edge-action-v3.json").read_text("utf8"))
+            data["header"].update(event_id=event_id, create_time=str(at))
+            data["event"]["context"]["open_message_id"] = link.sent_history.message_id
+            data["event"]["action"]["value"].update(
+                version="history-v1", command="查看",
+                code=link.sent_history.code, record=rid)
+            return data
+
+        data = callback("evt_h_unknown", self.now + 10)
+        link.receive(data)
+        link.poll(commands, self.monitor, self.now + 10)
+        detail = link.outbox.get_nowait()[2]
+        link.deliver_one(0, time.monotonic(), detail)
+        self.assertEqual(link.output.send_card.call_count, 1)
+        self.assertEqual(link.output.send_text.call_count, 1)
+        self.assertIn("刷新未确认", link.output.send_text.call_args.args[1])
+        self.assertEqual(link.status_message_id, "om_history_1")
+        self.assertEqual(link.sent_history.message_id, "om_history_1")
+
+        link.output.update_card.return_value = Receipt("failed")
+        link.output.send_card.return_value = Receipt("accepted", "om_history_2")
+        data = callback("evt_h_failed", self.now + 20)
+        link.receive(data)
+        link.poll(commands, self.monitor, self.now + 20)
+        detail = link.outbox.get_nowait()[2]
+        link.deliver_one(0, time.monotonic(), detail)
+        self.assertEqual(link.output.send_card.call_count, 2)
+        self.assertEqual(link.status_message_id, "om_history_2")
+        self.assertEqual(link.sent_history.message_id, "om_history_2")
+
     def test_fire_voice_repeats_twice_while_active_and_stops_on_recovery(self):
         self.auto(capture=True, voice=True)
         self.fire(now=self.now)
@@ -1380,9 +1610,10 @@ class IncidentHistoryAndBackfillTests(AutoMonitorCase):
             self.monitor.command(text, self.now + 10)
         output = "\n".join(self.sent[sent_before:])
         self.assertIn("本地留证", output)
-        self.assertIn(rid, output)
         self.assertIn("首帧", output)
-        self.assertIn("缺图原因：未授权本地留图", output)
+        self.assertIn("缺图：未授权本地留图", output)
+        self.assertNotIn(rid, output)
+        self.assertNotIn("EV-", output)
         self.assertNotIn(str(self.archive.folder), output)
         self.assertNotIn("first.jpg", output)
         self.assertEqual(self.read.call_count, read_calls)
@@ -1436,7 +1667,9 @@ class IncidentHistoryAndBackfillTests(AutoMonitorCase):
         self.assertEqual(record["deliveries"]["map_analysis"], "returned")
         self.assertEqual(record["deliveries"]["voice"], "played")
         detail = record_detail_text(record)
+        self.assertIn("通知：平台已受理", detail)
         self.assertIn("飞书图片：平台已受理", detail)
+        self.assertIn("模型：已返回", detail)
         self.assertNotIn("用户已确认", detail)
         self.monitor.handle_event_command("我来处理", event.id, "ou_test", self.now + 5)
         self.monitor.handle_event_command("已核实", event.id, "ou_test", self.now + 6)

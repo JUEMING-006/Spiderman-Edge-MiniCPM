@@ -1,6 +1,6 @@
 id: spiderman_edge
-name: 工作室值守
-name_zh: 工作室值守
+name: 工作室巡隙智检
+name_zh: 工作室巡隙智检
 version: 0.3.2
 author: Spiderman-Edge
 desc: Standalone private Feishu watch
