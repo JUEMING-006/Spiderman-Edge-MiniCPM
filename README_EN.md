@@ -8,6 +8,8 @@ A studio supervisor may open a notification after a brief incident has already d
 
 The board handles camera access, NPU inference, local event history and the Feishu connection. After provisioning, no desktop relay is needed. The optional live view and phone-to-board voice demo require a controlled private network. Version B of the in-Feishu live page was verified with real video, the mobile bottom bar hidden, and camera release after ending the view. Its revised voice controls still await a field listening check.
 
+The disarmed live page offers three capture profiles: 640×480, 1280×720 and 1920×1080. The current MaixPy firmware cannot create a 1920×1080 RGB888 camera output, so full-HD capture uses `FMT_YVU420SP`. The complete YUV frame is encoded directly as a 1920×1080 JPEG, while the person and fire/smoke models receive a downsampled RGB888 input. Switching profiles releases the old camera before waiting for a frame from the new profile, and late frames from the previous profile are rejected. Active watch mode remains at 720p so the camera is not reopened during monitoring.
+
 ## Run the offline example
 
 Use Python 3.12–3.14 in a virtual environment, from the repository root.
