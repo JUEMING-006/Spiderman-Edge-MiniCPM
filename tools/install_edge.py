@@ -22,6 +22,14 @@ FILES = {
     "panel.py": "board/edge/panel.py",
     "permissions.py": "board/edge/permissions.py",
     "service.py": "board/edge/service.py",
+    "security_agent.py": "spiderman/security/agent.py",
+    "security_explain.py": "spiderman/security/explain.py",
+    "security_summary.py": "board/edge/security_summary.py",
+    "security_console.py": "board/edge/security_console.py",
+    "security_join.py": "board/edge/security_join.py",
+    "security_lan.py": "board/edge/security_lan.py",
+    "security_lan_store.py": "spiderman/security/lan/store.py",
+    "security_validate.py": "spiderman/security/validate.py",
     "camera_watch.py": "board/edge/camera_watch.py",
     "detectors.py": "board/edge/detectors.py",
     "live.py": "board/edge/live.py",
@@ -55,7 +63,7 @@ FILES = {
 SHARED = ("__init__", "agent/__init__", "agent/minicpm", "app/__init__", "app/watch", "app/intercom", "notifications/__init__",
           "notifications/feishu_scope", "notifications/feishu_input",
           "notifications/feishu_output", "notifications/feishu_sdk", "notifications/watch_card",
-          "notifications/feishu_web")
+          "notifications/device_card", "notifications/feishu_web")
 
 
 def icon():

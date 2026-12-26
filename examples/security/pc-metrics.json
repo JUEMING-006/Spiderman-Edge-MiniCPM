@@ -1,0 +1,59 @@
+{
+  "version": "security-v1",
+  "checked_at_ms": 1700000030000,
+  "summary": {
+    "normal": false,
+    "events": 2,
+    "warning": 2,
+    "critical": 0,
+    "unknown": 0
+  },
+  "events": [
+    {
+      "version": "security-v1",
+      "event_id": "SEC-79298e77",
+      "observed_at_ms": 1700000030000,
+      "source": "host",
+      "event_type": "host_resource_high",
+      "status": "suspected",
+      "severity": "warning",
+      "summary": "电脑资源使用率超过阈值",
+      "evidence": {
+        "metric": "memory_percent",
+        "value": 95.4,
+        "threshold": 90.0
+      },
+      "limitations": []
+    },
+    {
+      "version": "security-v1",
+      "event_id": "SEC-0f2c2c16",
+      "observed_at_ms": 1700000030000,
+      "source": "network",
+      "event_type": "new_listening_port",
+      "status": "suspected",
+      "severity": "warning",
+      "summary": "发现不在基线中的监听端口",
+      "evidence": {
+        "ports": [
+          12345,
+          52341
+        ],
+        "count": 2,
+        "local": 1,
+        "nonlocal": 1
+      },
+      "limitations": []
+    }
+  ],
+  "limitations": [],
+  "metrics": {
+    "version": "pc-metrics-v1",
+    "cpu_percent": 13,
+    "memory_percent": 95.4,
+    "disk_percent": 42,
+    "gateway": true,
+    "connections": 17,
+    "listeners": 2
+  }
+}

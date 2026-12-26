@@ -93,9 +93,105 @@ def main() -> int:
     quick = subs.add_parser("quick", help="Open the local checklist or process one observation file")
     quick.add_argument("--input", type=Path, help="Evaluate a desktop batch without the GUI")
     quick.add_argument("--output-dir", type=Path, default=Path(".spiderman/checks"))
+    security = subs.add_parser(
+        "security-check", allow_abbrev=False,
+        help="Read host and network security state without changing system settings",
+    )
+    security.add_argument(
+        "--baseline", type=Path, default=Path(".spiderman/security/baseline.json"))
+    security.add_argument(
+        "--save-baseline", action="store_true",
+        help="Explicitly replace the listening-port baseline with the current snapshot",
+    )
+    security.add_argument(
+        "--service", action="append", default=[],
+        help="Check a configured TCP service, for example studio-api=127.0.0.1:18761",
+    )
+    security.add_argument(
+        "--allow-remote", action="store_true",
+        help="Allow explicitly configured service targets outside loopback",
+    )
+    security.add_argument(
+        "--explain", action="store_true",
+        help="Send redacted rule events to the configured MAP MiniCPM text model",
+    )
+    lab = subs.add_parser(
+        "security-lab", allow_abbrev=False,
+        help="Run a bounded loopback-only connection burst experiment",
+    )
+    lab.add_argument("--connections", type=int, default=30)
+    security_observe = subs.add_parser(
+        "security-observe", allow_abbrev=False,
+        help="Return a security observation using the existing agent protocol",
+    )
+    security_observe.add_argument("task", type=Path)
+    security_observe.add_argument(
+        "--baseline", type=Path, default=Path(".spiderman/security/baseline.json"))
+    lan_control = subs.add_parser(
+        "lan-control", allow_abbrev=False,
+        help="Run the trusted-LAN security control page and device registry",
+    )
+    lan_control.add_argument("--host", default="127.0.0.1")
+    lan_control.add_argument("--port", type=int, default=18770)
+    lan_control.add_argument(
+        "--data-dir", type=Path, default=Path(".spiderman/lan-security"))
+    lan_control.add_argument(
+        "--lan", action="store_true",
+        help="Explicitly listen on trusted private LAN interfaces",
+    )
+    lan_agent = subs.add_parser(
+        "lan-agent", allow_abbrev=False,
+        help="Pair and run an outbound computer security agent",
+    )
+    lan_agent.add_argument("--server", help="Control service base URL")
+    lan_agent.add_argument("--pair", help="One-time pairing code from the control page")
+    lan_agent.add_argument("--label", help="Display name for this computer")
+    lan_agent.add_argument(
+        "--state", type=Path, default=Path(".spiderman/security/lan-agent.json"))
+    lan_agent.add_argument(
+        "--baseline", type=Path, default=Path(".spiderman/security/baseline.json"))
+    lan_agent.add_argument("--heartbeat-ms", type=int, default=5_000)
+    lan_agent.add_argument("--check-interval-ms", type=int, default=30_000)
 
     args = parser.parse_args()
-    if args.mode == "acceptance":
+    if args.mode == "security-check":
+        from .security.cli import parse_service_targets, run_security_check
+        targets = parse_service_targets(args.service, allow_remote=args.allow_remote)
+        explain_model = None
+        explanation_unavailable = None
+        if args.explain:
+            from .agent.minicpm import MiniCPM
+            try:
+                explain_model = MiniCPM.from_map(
+                    model_id="MiniCPM-V-4.7-1B", timeout_s=10.0)
+            except PermissionError:
+                explanation_unavailable = "map_key_unavailable"
+        report = run_security_check(
+            service_targets=targets, baseline_path=args.baseline,
+            save_baseline=args.save_baseline, explain_model=explain_model,
+        )
+        if explanation_unavailable:
+            report["explanation"] = {
+                "available": False, "reason": explanation_unavailable,
+                "model": "MiniCPM-V-4.7-1B",
+            }
+        output(report)
+    elif args.mode == "security-lab":
+        from .security.lab import run_loopback_burst
+        from .security.rules import evaluate_lab
+        output(evaluate_lab(run_loopback_burst(args.connections), now_ms()))
+    elif args.mode == "security-observe":
+        from .security.agent import SecurityAgent
+        from .security.service import SecurityService, load_baseline
+        service = SecurityService(baseline=load_baseline(args.baseline))
+        output(SecurityAgent(service).observe(read(args.task)))
+    elif args.mode == "lan-control":
+        from .security.lan.cli import control_command
+        return control_command(args)
+    elif args.mode == "lan-agent":
+        from .security.lan.cli import agent_command
+        return agent_command(args)
+    elif args.mode == "acceptance":
         from .app.acceptance import acceptance_report
         report, passed = acceptance_report(reports=args.reports, database=args.database)
         if args.output:

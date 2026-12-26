@@ -1,0 +1,7 @@
+{
+  "version": "lan-security-v1",
+  "code": "ABCD-2345",
+  "label": "工作室电脑 A",
+  "agent_version": "lan-agent-v1",
+  "capabilities": ["security.check"]
+}

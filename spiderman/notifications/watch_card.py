@@ -48,7 +48,7 @@ AUTO_BUTTONS = ("暂停自动外发", "恢复自动外发", "停止播报", "恢
 EDGE_V3_BUTTONS = EDGE_BUTTONS + (
     "语音喊话", "双向对讲", "结束通话", "全部停止", "权限设置",
     "智能巡检", "重新巡检", "取消巡检", "现场演示", "网页喊话",
-    "更多", "收起", "看现场", "查看留证") + ACCESS_BUTTONS + AUTO_BUTTONS
+    "更多", "收起", "看现场", "查看留证", "设备安全") + ACCESS_BUTTONS + AUTO_BUTTONS
 INSPECTION_CONFIRM = ("确认拍摄并分析", "确认复拍并分析")
 
 

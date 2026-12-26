@@ -1,0 +1,11 @@
+{
+  "version": "lan-security-v1",
+  "server_time_ms": 1700000000000,
+  "commands": [
+    {
+      "command_id": "cmd-0123456789abcdef",
+      "action": "security.check",
+      "expires_at_ms": 1700000060000
+    }
+  ]
+}

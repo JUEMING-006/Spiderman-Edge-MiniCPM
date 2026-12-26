@@ -44,6 +44,7 @@ def run():
     from incident_archive import IncidentArchive
     from camera_watch import camera_only, now_ms, read_sample
     from service import Commands, Link, Monitor
+    from security_console import SecurityConsole
     from telemetry import Metrics
     from web_server import WebCenter
     from exclusive import busy, BUSY
@@ -58,6 +59,12 @@ def run():
     panel = Panel(display.Display(), image)
     touch = touchscreen.TouchScreen()
     link = Link(config["chat_id"])
+    security_console = SecurityConsole(
+        link.send,
+        data_dir=HOME / "security-lan",
+        wall_clock=now_ms,
+    )
+    link.security_console = security_console
     web = None
     try:
         web = WebCenter.from_config(config, HOME, static_dir=APP)
@@ -72,6 +79,7 @@ def run():
     map_model = (MapSession(access.binding, path=persistent_map)
                  if persistent_map.is_file() else MapSession(access.binding))
     link.agent = CommandAgent(map_model)
+    security_console.model = map_model
     archive = IncidentArchive(HOME, access.binding)
 
     def live_factory(notify, *, purpose="video", flags="V"):
@@ -89,7 +97,8 @@ def run():
                       announcer=announcer, notice=link.notice, wall_clock=now_ms,
                       lease=lambda: busy(BUSY), web=web, online=lambda: link.connected(),
                       photo_status=lambda: dict(link.last_photo), metrics=metrics,
-                      signer=H5Signer(config), archive=archive)
+                      signer=H5Signer(config), archive=archive,
+                      security_console=security_console)
     reason = None
     try:
         panel.show(link, monitor)
@@ -134,6 +143,7 @@ def run():
             time.sleep(.09 if monitor.watch else .06)
     finally:
         monitor.close()
+        security_console.close()
         if web is not None:
             try:
                 web.stop()

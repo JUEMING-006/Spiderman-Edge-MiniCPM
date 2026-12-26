@@ -15,6 +15,8 @@
 
 **飞书内实时查看。** 未设防时可在现场页选择流畅 640×480、高清 1280×720 或超清 1920×1080。当前 MaixPy 固件的 1080P 输出改用 `FMT_YVU420SP`，完整 YUV 帧直接编码为 1920×1080 JPEG，人员和烟火模型使用降采样后的 RGB888 输入。切换画质时板端先释放旧相机，再等待新规格首帧，晚到的旧规格画面不会显示。值守期间固定高清画面，避免重新打开相机打断监测。相机初始化失败会显示实际启动错误，不再一律提示设备占用。
 
+**设备安全状态。** 飞书私聊的「状态 → 设备安全」可在原卡添加和管理同一可信 Wi-Fi 内的电脑。电脑双击 [Connect.cmd](Connect.cmd)，按两端名称确认后复用设备身份。板端展示 CPU、内存、系统盘、网关、监听端口、TCP 连接数和服务可达性，由确定性规则生成事件，再通过现有 `Agent.observe()` 接口交给自建 Python 智能体框架。只有用户点击「智能分析」时才把脱敏摘要交给 MiniCPM 文本接口解释，可能计费。监测严格只读，不自动封禁、不改防火墙、不扫描外部网络。局域网发现消息没有鉴权，只应在受控私网演示。详见[飞书设备安全控制台](docs/security-feishu-center.md)与[轻量安全监测](docs/security-monitor.md)。
+
 ## 从第一帧到复核
 
 | 现场发生了什么 | 系统怎样处理 |
@@ -72,6 +74,14 @@ python -m spiderman demo
 
 预期输出含 `"state": "succeeded"`。这一步验证模拟协议。想直接检查值守功能，请运行[事件留证与自动分析测试](docs/evaluation.md)。想在浏览器体验交互，请使用[本机合成演练](docs/installation.md)。
 
+要读取本机真实资源与网络状态，再安装可选安全采集依赖并执行只读检查。`security-lab` 只创建回环连接，事件会明确标记为合成来源。
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-security.txt
+.\.venv\Scripts\python.exe -m spiderman security-check
+.\.venv\Scripts\python.exe -m spiderman security-lab --connections 30
+```
+
 ## 验证范围
 
 - **真机分项验证**　独立供电下的飞书设防、遮挡提醒与撤防，按需回图，受控私网内的真实视频与早期单向喊话，MiniCPM 静物巡检。B 版现场页已确认浅色布局、飞书底栏隐藏、视频随物品变化和结束后关闭相机。板端安装后的 1080P YUV 链路已直接探测取帧、JPEG 编码、人员与烟火模型输入和相机释放。一次屏幕回放触发的火焰事件记录到平台接收卡片和模型返回。
@@ -80,4 +90,4 @@ python -m spiderman demo
 
 ## 开源与来源
 
-本仓库为独立参赛快照，源自 JUEMING-006 的 Spiderman-Edge 研发版本 `a2b94df`。保留原始代码、测试及许可，参赛文档单独维护。见[变更记录](CHANGELOG.md)、[Apache-2.0](LICENSE)、[版权声明](NOTICE)与[第三方许可](THIRD_PARTY_NOTICES.md)。
+本仓库为独立参赛快照，源自 JUEMING-006 的 Spiderman-Edge 研发版本 `a2b94df`，并同步后续公开的实时画质与设备安全能力。保留原始代码、测试及许可，参赛文档单独维护。见[变更记录](CHANGELOG.md)、[Apache-2.0](LICENSE)、[版权声明](NOTICE)与[第三方许可](THIRD_PARTY_NOTICES.md)。

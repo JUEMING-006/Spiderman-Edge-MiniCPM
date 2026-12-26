@@ -40,6 +40,10 @@ The optional standalone installer builds a modified IM-only import archive from 
 
 [requirements-media.txt](requirements-media.txt) adds PyAV 19.1.0 (BSD-3-Clause), aiortc 1.18.0 (BSD-3-Clause) and aiohttp 3.14.5 (Apache-2.0 AND MIT). These packages and their transitive dependencies are installed separately. Consult the installed distributions for full notices, including the FFmpeg libraries and codecs in the selected PyAV build. No media binaries or recorded samples are included in the source archive.
 
+## Optional device security collectors
+
+[requirements-security.txt](requirements-security.txt) adds psutil 7.2.2 (BSD-3-Clause) and urllib3 2.8.1 (MIT). They are installed separately and provide optional local resource readings and bounded HTTP transport. The collectors do not package browser data, credentials, field reports or command output.
+
 ## Local Mandarin alert audio
 
 The four committed PCM clips in `board/edge/alert_audio/` are speech output produced by the local Windows Microsoft Huihui Desktop voice through [the offline generator](tools/generate_alert_audio.py). The script, project licence and dependency notices do not grant rights to the voice output or its distribution. The machine-readable release inventory checks approved bytes and PCM format, not a legal clearance or speech fidelity. Re-confirm the applicable synthesis terms and human-audition regenerated or distributed clips separately from the source-code licence. The source archive ships no speech engine or OS voice pack.

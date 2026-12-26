@@ -1,0 +1,4 @@
+{
+  "version": "lan-security-v1",
+  "action": "security.check"
+}

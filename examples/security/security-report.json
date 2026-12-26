@@ -1,0 +1,29 @@
+{
+  "version": "security-v1",
+  "checked_at_ms": 1700000000000,
+  "summary": {
+    "normal": false,
+    "events": 1,
+    "warning": 1,
+    "critical": 0,
+    "unknown": 1
+  },
+  "events": [
+    {
+      "version": "security-v1",
+      "event_id": "SEC-0123abcd",
+      "observed_at_ms": 1700000000000,
+      "source": "host",
+      "event_type": "collector_unavailable",
+      "status": "unknown",
+      "severity": "warning",
+      "summary": "电脑状态采集不可用",
+      "evidence": {
+        "collector": "host",
+        "reason": "psutil_unavailable"
+      },
+      "limitations": []
+    }
+  ],
+  "limitations": []
+}

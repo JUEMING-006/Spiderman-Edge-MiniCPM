@@ -10,6 +10,8 @@ The board handles camera access, NPU inference, local event history and the Feis
 
 The disarmed live page offers three capture profiles: 640×480, 1280×720 and 1920×1080. The current MaixPy firmware cannot create a 1920×1080 RGB888 camera output, so full-HD capture uses `FMT_YVU420SP`. The complete YUV frame is encoded directly as a 1920×1080 JPEG, while the person and fire/smoke models receive a downsampled RGB888 input. Switching profiles releases the old camera before waiting for a frame from the new profile, and late frames from the previous profile are rejected. Active watch mode remains at 720p so the camera is not reopened during monitoring.
 
+The Feishu **Device security** entry adds and manages computers on the same trusted Wi-Fi. On Windows, double-click [Connect.cmd](Connect.cmd) and confirm the matching name on both ends. The board shows CPU, memory, disk, gateway, listening ports, TCP connections and configured service reachability. Deterministic rules produce structured events and pass them through the existing `Agent.observe()` interface into the project's Python agent framework. MiniCPM text analysis runs only after an explicit **Analyze** action and may incur a charge. Monitoring is read-only and never bans a host, changes a firewall or scans an external network. Discovery is unauthenticated and is intended only for a controlled private network. See the [device security console](docs/security-feishu-center.md) and [monitoring scope](docs/security-monitor.md).
+
 ## Run the offline example
 
 Use Python 3.12–3.14 in a virtual environment, from the repository root.
@@ -21,6 +23,14 @@ python -m unittest discover -s tests -v
 ```
 
 The demo uses synthetic observations. A successful run reports `"state": "succeeded"`. Some test suites need optional dependencies. See [installation](docs/installation.md) and [evaluation](docs/evaluation.md) for the hardware path and test scope.
+
+For real local resource and network readings, install the optional collector dependencies and run the read-only check. The loopback laboratory creates synthetic events and does not represent attack-detection accuracy.
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-security.txt
+.\.venv\Scripts\python.exe -m spiderman security-check
+.\.venv\Scripts\python.exe -m spiderman security-lab --connections 30
+```
 
 ## Why use a vision-language model?
 

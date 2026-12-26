@@ -1,0 +1,152 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Spiderman LAN security messages v1",
+  "$defs": {
+    "version": {
+      "const": "lan-security-v1"
+    },
+    "device_id": {
+      "type": "string",
+      "pattern": "^pc-[0-9a-f]{8}$"
+    },
+    "command_id": {
+      "type": "string",
+      "pattern": "^cmd-[0-9a-f]{16}$"
+    },
+    "pairing_code": {
+      "type": "string",
+      "pattern": "^[A-HJ-NP-Z2-9]{4}-[A-HJ-NP-Z2-9]{4}$"
+    },
+    "agent_version": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._-]{1,40}$"
+    },
+    "report": {
+      "type": "object",
+      "required": [
+        "version",
+        "checked_at_ms",
+        "summary",
+        "events",
+        "limitations"
+      ],
+      "properties": {
+        "version": {"const": "security-v1"},
+        "checked_at_ms": {"type": "integer", "minimum": 0}
+      },
+      "additionalProperties": true
+    },
+    "enroll_request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "code",
+        "label",
+        "agent_version",
+        "capabilities"
+      ],
+      "properties": {
+        "version": {"$ref": "#/$defs/version"},
+        "code": {"$ref": "#/$defs/pairing_code"},
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "agent_version": {"$ref": "#/$defs/agent_version"},
+        "capabilities": {
+          "const": ["security.check"]
+        }
+      }
+    },
+    "enroll_response": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "device_id",
+        "device_token",
+        "server_time_ms"
+      ],
+      "properties": {
+        "version": {"$ref": "#/$defs/version"},
+        "device_id": {"$ref": "#/$defs/device_id"},
+        "device_token": {
+          "type": "string",
+          "minLength": 24,
+          "maxLength": 256
+        },
+        "server_time_ms": {"type": "integer", "minimum": 0}
+      }
+    },
+    "heartbeat_request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "agent_version", "status"],
+      "properties": {
+        "version": {"$ref": "#/$defs/version"},
+        "agent_version": {"$ref": "#/$defs/agent_version"},
+        "status": {"const": "ready"}
+      }
+    },
+    "heartbeat_response": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "server_time_ms", "commands"],
+      "properties": {
+        "version": {"$ref": "#/$defs/version"},
+        "server_time_ms": {"type": "integer", "minimum": 0},
+        "commands": {
+          "type": "array",
+          "maxItems": 10,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["command_id", "action", "expires_at_ms"],
+            "properties": {
+              "command_id": {"$ref": "#/$defs/command_id"},
+              "action": {"const": "security.check"},
+              "expires_at_ms": {"type": "integer", "minimum": 1}
+            }
+          }
+        }
+      }
+    },
+    "command_request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "action"],
+      "properties": {
+        "version": {"$ref": "#/$defs/version"},
+        "action": {"const": "security.check"}
+      }
+    },
+    "command_response": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "command_id",
+        "action",
+        "expires_at_ms"
+      ],
+      "properties": {
+        "version": {"$ref": "#/$defs/version"},
+        "command_id": {"$ref": "#/$defs/command_id"},
+        "action": {"const": "security.check"},
+        "expires_at_ms": {"type": "integer", "minimum": 1}
+      }
+    },
+    "result_request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "command_id", "report"],
+      "properties": {
+        "version": {"$ref": "#/$defs/version"},
+        "command_id": {"$ref": "#/$defs/command_id"},
+        "report": {"$ref": "#/$defs/report"}
+      }
+    }
+  }
+}

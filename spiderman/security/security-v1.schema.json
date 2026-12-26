@@ -1,0 +1,143 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Spiderman security report v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "checked_at_ms",
+    "summary",
+    "events",
+    "limitations"
+  ],
+  "properties": {
+    "version": {
+      "const": "security-v1"
+    },
+    "checked_at_ms": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "metrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "cpu_percent", "memory_percent", "disk_percent", "gateway", "connections", "listeners"],
+      "properties": {
+        "version": {"const": "pc-metrics-v1"},
+        "cpu_percent": {"type": ["number", "null"], "minimum": 0, "maximum": 100},
+        "memory_percent": {"type": ["number", "null"], "minimum": 0, "maximum": 100},
+        "disk_percent": {"type": ["number", "null"], "minimum": 0, "maximum": 100},
+        "gateway": {"type": ["boolean", "null"]},
+        "connections": {"type": ["integer", "null"], "minimum": 0, "maximum": 10000000},
+        "listeners": {"type": ["integer", "null"], "minimum": 0, "maximum": 65535}
+      }
+    },
+    "summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["normal", "events", "warning", "critical", "unknown"],
+      "properties": {
+        "normal": {"type": "boolean"},
+        "events": {"type": "integer", "minimum": 0, "maximum": 100},
+        "warning": {"type": "integer", "minimum": 0, "maximum": 100},
+        "critical": {"type": "integer", "minimum": 0, "maximum": 100},
+        "unknown": {"type": "integer", "minimum": 0, "maximum": 100}
+      }
+    },
+    "events": {
+      "type": "array",
+      "maxItems": 100,
+      "items": {"$ref": "#/$defs/event"}
+    },
+    "limitations": {
+      "type": "array",
+      "maxItems": 20,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 200
+      }
+    }
+  },
+  "$defs": {
+    "event": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "event_id",
+        "observed_at_ms",
+        "source",
+        "event_type",
+        "status",
+        "severity",
+        "summary",
+        "evidence",
+        "limitations"
+      ],
+      "properties": {
+        "version": {"const": "security-v1"},
+        "event_id": {
+          "type": "string",
+          "pattern": "^SEC-[0-9a-f]{8}$"
+        },
+        "observed_at_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "source": {
+          "enum": ["host", "network", "service", "security-lab"]
+        },
+        "event_type": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,59}$"
+        },
+        "status": {
+          "enum": ["observed", "suspected", "unknown"]
+        },
+        "severity": {
+          "enum": ["info", "warning", "critical"]
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "evidence": {
+          "type": "object",
+          "maxProperties": 8,
+          "propertyNames": {
+            "pattern": "^[a-z][a-z0-9_]{0,39}$"
+          },
+          "additionalProperties": {
+            "anyOf": [
+              {"type": "boolean"},
+              {"type": "integer", "minimum": -1000000000000, "maximum": 1000000000000},
+              {"type": "number", "minimum": -1000000000000, "maximum": 1000000000000},
+              {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+              },
+              {
+                "type": "array",
+                "maxItems": 20,
+                "items": {"type": "integer", "minimum": 0, "maximum": 1000000000000}
+              }
+            ]
+          }
+        },
+        "limitations": {
+          "type": "array",
+          "maxItems": 10,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        }
+      }
+    }
+  }
+}

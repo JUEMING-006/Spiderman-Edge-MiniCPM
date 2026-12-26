@@ -24,6 +24,7 @@ if __package__:
     from .inspection import Inspection, is_inspection
     from .lan_probe import LanProbe
     from .permissions import FEATURES
+    from .security_console import DeviceCard, SecurityCommand
 else:
     from camera_watch import EdgeWatch
     from camera_quality import LEGACY, LIVE_HD, PHOTO, WATCH, live_profile
@@ -35,8 +36,12 @@ else:
     from inspection import Inspection, is_inspection
     from lan_probe import LanProbe
     from permissions import FEATURES
+    from security_console import DeviceCard, SecurityCommand
 from spiderman.notifications.feishu_input import private_audio, private_text
 from spiderman.notifications.feishu_scope import Scope
+from spiderman.notifications.device_card import (
+    DEVICE_VERSION, device_card, private_device_control,
+)
 from spiderman.notifications.watch_card import (
     ACCESS_BUTTONS, EVENT_ACTIONS, EVENT_VERSION, HISTORY_ACTIONS,
     HISTORY_VERSION, INSPECTION_CONFIRM, history_card, private_control,
@@ -300,7 +305,8 @@ class Commands:
         except Exception:
             pass
 
-    def take(self, payload, now, *, sent=None, epoch=None, event_cards=None, history=None):
+    def take(self, payload, now, *, sent=None, epoch=None, event_cards=None, history=None,
+             device_binding=None):
         header = payload.get("header") if isinstance(payload, dict) else None
         if not isinstance(header, dict):
             return None
@@ -334,6 +340,17 @@ class Commands:
                         code=history.code, records=history.records, **self.binding)
                     special = HistoryCommand(command, record)
                     mid = "edge-history:" + header["event_id"]
+                elif version == DEVICE_VERSION:
+                    if (device_binding is None
+                            or device_binding.expires <= time.monotonic()):
+                        return None
+                    callback = private_device_control(
+                        payload, now_ms=now, message_id=device_binding.message_id,
+                        code=device_binding.code, revision=device_binding.revision,
+                        allowed_actions=device_binding.allowed_actions, **self.binding)
+                    at = callback.created_ms
+                    special = SecurityCommand(callback.command, callback.device_id)
+                    mid = "edge-device:" + header["event_id"]
                 else:
                     if not sent:
                         return None
@@ -377,12 +394,13 @@ class Monitor:
                  menu=None, access=None, lease=None, web=None, online=None, photo_status=None,
                  metrics=None, signer=None, inspection_model=None, auto_model=None,
                  announcer=None, notice=None, wall_clock=None, auto_grants=None,
-                 archive=None, session_for=None, read_for=None):
+                 archive=None, security_console=None, session_for=None, read_for=None):
         self.signer = signer
         self.inspection = Inspection(inspection_model) if inspection_model is not None else None
         self.source, self.session, self.read, self.send = source, session, read, send
         self.session_for, self.read_for = session_for, read_for
         self.camera_profile = None
+        self.security_console = security_console
         self.auto_grants = auto_grants
         self.archive = archive
         self.auto_policy = auto_grants.policy if auto_grants is not None else AutoPolicy()
@@ -2272,6 +2290,8 @@ class Monitor:
             if ready and self.video and self.live_factory:
                 actions.append("结束查看" if self.live else "查看现场")
             actions.extend(("异常", "状态"))
+            if self.security_console is not None:
+                actions.append("设备安全")
             if self.watch:
                 actions.append("关闭值守")
             self.menu(Menu(self._summary(notice), tuple(actions), self.menu_epoch,
@@ -2282,6 +2302,8 @@ class Monitor:
             if self.auto_policy.voice:
                 actions.append("恢复播报" if self.auto_policy.voice_paused else "停止播报")
             actions.extend(("关闭值守", "全部停止"))
+            if self.security_console is not None:
+                actions.append("设备安全")
             links = ()
             if self._web_allowed() and getattr(self.web, "url", None):
                 links = (("打开网页", self.web.url),)
@@ -2317,6 +2339,8 @@ class Monitor:
                     actions.append("全部停止")
                 if not self.watch:
                     actions.append("开启值守")
+                if self.security_console is not None:
+                    actions.append("设备安全")
                 actions.append("更多")
             else:
                 actions.extend(("权限设置", "更多"))
@@ -2339,6 +2363,8 @@ class Monitor:
                 actions.append("异常")
             if self.archive is not None and getattr(self.archive, "available", False):
                 actions.append("查看留证")
+            if self.security_console is not None:
+                actions.append("设备安全")
             actions.append("收起")
         links = ()
         if not advanced and not self.private:
@@ -2854,7 +2880,7 @@ class Monitor:
         return (text in CONTROL or text in ACCESS_BUTTONS or is_inspection(text)
                 or text in {"权限设置", "暂停自动外发", "恢复自动外发", "停止播报", "恢复播报",
                             "更多", "收起", "状态", "菜单", "帮助", "刷新状态", "异常", "最近异常",
-                            "网页测试", "结束测试", "打开网页", "网页入口"}
+                            "网页测试", "结束测试", "打开网页", "网页入口", "设备安全"}
                 or text in HISTORY_COMMANDS or text in CLEAR_HISTORY_COMMANDS
                 or text.startswith("留证详情") or text.startswith("查看留证 "))
 
@@ -2920,6 +2946,12 @@ class Monitor:
             return
         if self.private:
             self.show_status()
+            return
+        if text == "设备安全":
+            if self.security_console is None:
+                self.send("设备安全功能未启用。")
+            else:
+                self.security_console.open()
             return
         if (text in HISTORY_COMMANDS or text.startswith("留证详情")
                 or text.startswith("查看留证 ")):
@@ -3183,6 +3215,14 @@ class Monitor:
 
     def step(self, clock):
         now = clock()
+        if self.security_console is not None:
+            try:
+                if self.private:
+                    self.security_console.disconnect()
+                else:
+                    self.security_console.step(now)
+            except Exception:
+                pass
         self._poll_web(now)
         try:
             self._sync_auto_voice()
@@ -3798,9 +3838,10 @@ class Monitor:
 
 class Link:
     """Keep network work off the camera loop. Never replay across a disconnect."""
-    def __init__(self, chat, agent=None):
+    def __init__(self, chat, agent=None, security_console=None):
         self.chat = chat
         self.agent = agent
+        self.security_console = security_console
         self.agent_results = Queue(8)
         self._agent_busy = False
         self._agent_lock = threading.Lock()
@@ -3839,6 +3880,16 @@ class Link:
         event = payload["event"]
         value = event["action"].get("value")
         sent = self.sent_menu
+        if isinstance(value, dict) and value.get("version") == DEVICE_VERSION:
+            if not self.connected():
+                return {"type": "warning", "content": "连接中断，请重新查询状态"}
+            console = self.security_console
+            if (console is None
+                    or not console.quick_valid(payload, self.output.disconnects)):
+                return {"type": "warning", "content": "设备卡片已失效，请在原私聊发送「设备安全」"}
+            if not self.receive(payload):
+                return {"type": "warning", "content": "连接中断，请重新查询状态"}
+            return {"type": "info", "content": "请求已收到，请以私聊卡片更新为准"}
         if isinstance(value, dict) and value.get("version") == EVENT_VERSION:
             if not self.connected():
                 return {"type": "warning", "content": "连接中断，请重新查询状态"}
@@ -4029,12 +4080,20 @@ class Link:
         def valid():
             return (self.connected() and generation == self.output.disconnects
                     and time.monotonic() - start < 30)
+        if (isinstance(item, DeviceCard)
+                and self.security_console is not None
+                and not self.security_console.card_is_current(item)):
+            return
         if isinstance(item, AutoNotice):
             self._deliver_auto_notice(generation, valid, item)
             return
         if not valid():
             if isinstance(item, tuple):
                 self.last_photo = {"status": "failed", "reason": "expired_or_disconnected"}
+            elif (isinstance(item, DeviceCard)
+                  and self.security_console is not None):
+                self.security_console.mark_delivery(
+                    item, generation, "unknown")
             return
         if isinstance(item, LanDemo):
             if not item.available() or not item.pin:
@@ -4066,6 +4125,8 @@ class Link:
                         and isinstance(receipt.message_id, str) and receipt.message_id):
                     self.status_message_id = receipt.message_id
             if receipt.status == "accepted" and valid():
+                if self.security_console is not None:
+                    self.security_console.dismiss()
                 self.sent_menu = SentMenu(item, receipt.message_id, code, generation,
                                           item.deadline or time.monotonic()+900)
                 self.sent_history = None
@@ -4095,12 +4156,68 @@ class Link:
             if receipt.status == "accepted" and valid():
                 message_id = receipt.message_id or self.status_message_id
                 if isinstance(message_id, str) and message_id:
+                    if self.security_console is not None:
+                        self.security_console.dismiss()
                     self.sent_history = SentHistory(
                         item, message_id, code, generation,
                         item.deadline or time.monotonic() + 900)
                     self.sent_menu = None
             elif receipt.status == "failed" and valid():
                 receipt = self.output.send_text(self.chat, "【松果独立值守】" + item.summary)
+        elif isinstance(item, DeviceCard):
+            card = device_card(item.view, code=item.code, revision=item.revision)
+            console = self.security_console
+            if item.view.kind == "expired":
+                # Passive cleanup must never create another message, even on
+                # a failed or indeterminate PATCH. Do not recall the shared menu.
+                if console is None:
+                    return
+                status = "failed"
+                try:
+                    update = getattr(self.output, "update_card", None)
+                    if item.patch and item.message_id and callable(update) and console.card_is_current(item):
+                        status = getattr(update(item.message_id, card), "status", "unknown")
+                except Exception:
+                    status = "unknown"
+                finally:
+                    console.mark_delivery(item, generation, status)
+                return
+            receipt = None
+            patched = False
+            if (item.patch and item.message_id
+                    and callable(getattr(self.output, "update_card", None))):
+                updated = self.output.update_card(item.message_id, card)
+                if getattr(updated, "status", None) == "accepted":
+                    receipt = updated
+                    patched = True
+                elif getattr(updated, "status", None) == "unknown":
+                    self.output.send_text(
+                        self.chat,
+                        "【设备安全】卡片刷新未确认，请重新发送「设备安全」。")
+                    if console is not None:
+                        console.mark_delivery(item, generation, "unknown")
+                    return
+            if receipt is None:
+                receipt = self.output.send_card(self.chat, card)
+            resolved_id = (receipt.message_id
+                           or (item.message_id if patched else ""))
+            if (receipt.status == "accepted" and valid()
+                    and isinstance(resolved_id, str) and resolved_id):
+                if console is not None and console.card_is_current(item):
+                    self.sent_menu = self.sent_history = None
+                    self.status_message_id = resolved_id
+                    console.mark_delivery(
+                        item, generation, "accepted", resolved_id)
+            else:
+                status = ("unknown" if receipt.status == "accepted"
+                          else receipt.status)
+                if console is not None:
+                    console.mark_delivery(item, generation, status)
+                if status in ("failed", "unknown") and valid():
+                    self.output.send_text(
+                        self.chat,
+                        "【设备安全】卡片发送或刷新未确认，"
+                        "请重新发送「设备安全」。")
         elif isinstance(item, tuple):
             jpeg, permitted = item
             began = time.monotonic()
@@ -4187,10 +4304,16 @@ class Link:
             self.generation = self.output.disconnects
             self.event_cards.clear()
             self.sent_history = None
+            if self.security_console is not None:
+                self.security_console.disconnect()
             monitor.close()
         if not self.connected():
+            if self.security_console is not None:
+                self.security_console.disconnect()
             monitor.close()
             return
+        if self.security_console is not None:
+            self.security_console.connect_generation(self.generation)
         self._drain_agent(monitor, now, commands)
         try:
             generation, payload = self.inbox.get_nowait()
@@ -4218,7 +4341,10 @@ class Link:
                                  history=(self.sent_history
                                           if self.sent_history
                                           and self.sent_history.generation == generation
-                                          else None))
+                                          else None),
+                                 device_binding=(
+                                     self.security_console.binding_for_generation(generation)
+                                     if self.security_console is not None else None))
             header = payload.get("header") if isinstance(payload, dict) else None
             from_card = (isinstance(header, dict)
                          and header.get("event_type") == "card.action.trigger")
@@ -4227,6 +4353,15 @@ class Link:
                                              commands.scope.actor, now)
             elif isinstance(text, HistoryCommand):
                 monitor.handle_history_command(text.command, text.record_id, now)
+            elif text == "设备安全" and self.security_console is not None and not monitor.private:
+                self.security_console.open(sent.message_id if from_card and sent else self.status_message_id)
+            elif isinstance(text, SecurityCommand):
+                if self.security_console is not None and text.command == "返回菜单":
+                    self.security_console.dismiss()
+                    monitor.show_status(patch=True)
+                elif self.security_console is not None:
+                    self.security_console.handle(
+                        text.command, text.device_id, now=now)
             elif text is REFRESH_MENU:
                 monitor.show_status("状态或授权已变化，未执行原操作。\n", patch=from_card)
             elif text:
