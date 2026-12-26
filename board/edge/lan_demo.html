@@ -24,9 +24,10 @@ header{display:flex;align-items:flex-end;justify-content:space-between;gap:12px}
 h1{margin:0;font-size:32px;line-height:.98;letter-spacing:-.045em}
 .network{display:inline-flex;align-items:center;gap:7px;min-height:30px;padding:6px 10px;border-radius:999px;background:#e0f1ea;color:#075243;font-size:12px;font-weight:800;white-space:nowrap}
 .network i{width:8px;height:8px;border-radius:50%;background:#16a382}
-.video-card{position:relative;width:100%;aspect-ratio:var(--frame-ratio,4/3);border-radius:24px;overflow:hidden;background:#17201d;box-shadow:0 16px 36px rgba(29,50,41,.16)}
+.video-card{position:relative;width:100%;aspect-ratio:var(--frame-ratio,16/9);border-radius:16px;overflow:hidden;background:#17201d;box-shadow:0 16px 36px rgba(29,50,41,.16)}
 .video-card:after{content:"";position:absolute;inset:0;border-radius:inherit;box-shadow:inset 0 0 0 1px rgba(255,255,255,.32);pointer-events:none}
 canvas{position:absolute;inset:0;width:100%;height:100%;display:block;object-fit:contain;background:#17201d}
+#label:empty+.camera-tag{display:none}
 #label{position:absolute;inset:0;z-index:2;display:grid;place-items:center;padding:24px;background:linear-gradient(160deg,#1a2824,#0f1715);color:#f7fbf9;text-align:center;font-size:15px;font-weight:750}
 #label:empty{display:none}
 .camera-tag{position:absolute;left:14px;bottom:14px;z-index:3;padding:7px 10px;border-radius:10px;background:rgba(11,18,16,.76);color:#fff;font-size:12px;font-weight:750;backdrop-filter:blur(8px)}
@@ -41,15 +42,34 @@ canvas{position:absolute;inset:0;width:100%;height:100%;display:block;object-fit
 .quality-options button{min-height:38px;border:1px solid #d3dad5;border-radius:10px;background:#fff;color:#52615b;font-size:13px;font-weight:800}
 .quality-options button[aria-pressed="true"]{border-color:#0b6c58;background:#e0f1ea;color:#075243}
 .voice-mode{margin:-7px 2px -3px!important;color:#0b6c58!important;font-size:12px!important;font-weight:750}
+.record-panel{display:grid;gap:10px;padding:14px;border:1px solid #c8d0ca;border-radius:18px;background:#fffdf8}
+.record-head{display:flex;align-items:center;justify-content:space-between;gap:10px}
+#recordStatus{font-size:14px;font-weight:800}
+.record-panel[data-state="recording"] #recordStatus{color:#a33b22}
+.record-panel[data-state="complete"] #recordStatus{color:#0b6c58}
+.record-panel[data-state="unknown"] #recordStatus,.record-panel[data-state="failed"] #recordStatus,.record-panel[data-state="release_required"] #recordStatus,.record-panel[data-state="cleanup_required"] #recordStatus{color:#8d3229}
+.record-dot{width:9px;height:9px;border-radius:50%;background:#9eaaa3;box-shadow:0 0 0 4px #edf2ee}
+.record-panel[data-state="recording"] .record-dot{background:#c94d31;box-shadow:0 0 0 4px #f8dfd6}
+.record-choices{display:grid;grid-template-columns:repeat(3,1fr);gap:7px}
+.record-choices button{min-height:42px;border:1px solid #c8d0ca;border-radius:12px;background:#fff;color:#52615b;font-weight:750}
+.record-choices button[aria-pressed="true"]{border-color:#0b6c58;background:#e0f1ea;color:#075243}
+.record-actions{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.record-actions button{min-height:48px;border-radius:13px;font-weight:800}
+#recordStart{grid-column:1/-1;border:0;background:#15231e;color:#fff}
+#recordStop{border:0;background:#b64025;color:#fff}
+#recordCancel{border:1px solid #d8b4ae;background:transparent;color:#8d3229}
+#recordInfo{margin:0;color:#62716b;font-size:12px}
 #entry{display:grid;gap:10px;padding:15px 16px;border:1px solid #c8d0ca;border-radius:18px;background:#fffdf8}
 #entry label{font-size:14px;font-weight:750}
 #pin{width:100%;min-height:52px;padding:10px 14px;border:1px solid #9eaaa3;border-radius:14px;background:#fff;color:#15231e;text-align:center;letter-spacing:.32em;font:700 22px/1 system-ui,sans-serif}
 #start{min-height:54px;border:0;border-radius:15px;background:#0b6c58;color:#fff;font-size:17px;font-weight:800;box-shadow:0 8px 20px rgba(11,108,88,.2)}
-.controls{position:sticky;bottom:0;z-index:5;display:grid;gap:10px;margin-top:auto;padding-top:6px;background:linear-gradient(to bottom,rgba(244,241,233,0),#f4f1e9 10px)}
+.controls{display:grid;gap:10px;margin-top:auto}
+.record-panel[data-state="idle"]:has(#recordStart:disabled) :is(.record-choices,.record-actions){display:none}
 #voiceSlot{display:grid;gap:6px}
-#voiceSlot>button{width:100%;min-height:56px;border:0;border-radius:15px;background:#0b6c58;color:#fff;font-size:17px;font-weight:800;box-shadow:0 8px 20px rgba(11,108,88,.2)}
-#voiceSlot>button[data-state="speaking"]{background:#084f42}
-#voiceSlot>p{margin:0;color:#62716b;text-align:center;font-size:12px;min-height:18px}
+.voice-actions{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.voice-actions button{width:100%;min-height:56px;border:1px solid #0b6c58;border-radius:15px;background:#fffdf8;color:#0b6c58;font-size:16px;font-weight:800}
+.voice-actions button[data-state="speaking"],.voice-actions button[data-state="listening"]{background:#0b6c58;color:#fff;box-shadow:0 8px 20px rgba(11,108,88,.2)}
+#voiceInfo{margin:0;color:#62716b;text-align:center;font-size:12px;min-height:18px}
 .action-row{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 #warn{min-height:54px;border:1px solid #e3a786;border-radius:15px;background:#fff0e7;color:#8c3516;font-weight:800}
 #warn[data-state="sending"],#warn[data-state="sent"]{background:#ffe1cd;color:#6e250d}
@@ -66,13 +86,13 @@ button{transition:transform 120ms cubic-bezier(.23,1,.32,1),background-color 140
   main{padding-top:max(14px,env(safe-area-inset-top));padding-bottom:max(10px,env(safe-area-inset-bottom));gap:10px}
   header{min-height:42px}
   h1{font-size:27px}
-  .video-card{flex:0 0 150px;aspect-ratio:auto}
+  .video-card{max-height:38dvh}
   .status-panel{padding:11px 13px;border-radius:15px}
   .status-panel p{display:none}
   .quality-panel{padding:7px 9px}
   .quality-options button{min-height:34px}
   .controls{gap:8px}
-  #voiceSlot>button,#start{min-height:48px;font-size:16px}
+  .voice-actions button,#start{min-height:48px;font-size:15px}
   #warn,#volumeRow{min-height:48px}
   #end{min-height:44px}
   #note{font-size:11px}
@@ -80,11 +100,11 @@ button{transition:transform 120ms cubic-bezier(.23,1,.32,1),background-color 140
 @media(orientation:landscape) and (max-height:520px){
   main{width:100%;max-width:none;min-height:100dvh;display:grid;grid-template-columns:minmax(0,1.15fr) minmax(280px,.85fr);grid-template-rows:auto auto auto 1fr;column-gap:14px;row-gap:8px;padding:8px}
   header{grid-column:1/-1}
-  .video-card{grid-column:1;grid-row:2/4;min-height:0;height:calc(100dvh - 70px);aspect-ratio:auto}
+  .video-card{grid-column:1;grid-row:2/5;min-height:0;max-height:none;height:calc(100dvh - 70px);aspect-ratio:auto;position:sticky;top:8px}
   .status-panel{grid-column:2;grid-row:2;padding:10px 12px}
   .status-panel p{display:none}
   .quality-panel{grid-column:2;grid-row:3}
-  #entry,.controls{grid-column:2;grid-row:4;align-self:end;margin-top:0;padding-top:0;background:none}
+  #entry,.controls{grid-column:2;grid-row:4;align-self:start;position:static;margin-top:0;padding-top:0;background:none}
   #entry:not([hidden])+.controls{grid-row:5}
   #end{min-height:44px}
   #note{font-size:11px}
@@ -120,7 +140,27 @@ button{transition:transform 120ms cubic-bezier(.23,1,.32,1),background-color 140
   <button id="start">开始查看</button>
 </div>
 <div class="controls">
-  <div id="voiceSlot" hidden></div>
+  <div id="recordSlot" class="record-panel" hidden>
+    <div class="record-head"><strong id="recordStatus" role="status">带现场声音 · 最长 60 秒</strong><i class="record-dot" aria-hidden="true"></i></div>
+    <div class="record-choices" role="group" aria-label="录像时长">
+      <button type="button" data-record-seconds="15" aria-pressed="true">15 秒</button>
+      <button type="button" data-record-seconds="30" aria-pressed="false">30 秒</button>
+      <button type="button" data-record-seconds="60" aria-pressed="false">60 秒</button>
+    </div>
+    <div class="record-actions">
+      <button id="recordStart" type="button">开始录像</button>
+      <button id="recordStop" type="button" hidden>停止并发送</button>
+      <button id="recordCancel" type="button" hidden>取消</button>
+    </div>
+    <p id="recordInfo">只有你主动点击才开始；离开页面会取消且不发送。</p>
+  </div>
+  <div id="voiceSlot" hidden>
+    <div class="voice-actions">
+      <button id="listenButton" type="button" hidden>听现场</button>
+      <button id="speakButton" type="button" hidden>开始说话</button>
+    </div>
+    <p id="voiceInfo" role="status" hidden></p>
+  </div>
   <div class="action-row">
     <button hidden id="warn" type="button">手动警告</button>
     <div id="volumeRow" hidden>
@@ -129,18 +169,19 @@ button{transition:transform 120ms cubic-bezier(.23,1,.32,1),background-color 140
     </div>
   </div>
   <button hidden id="end" type="button">结束查看</button>
-  <p id="note">受控私网连接 · 不录制 · 单次喊话最多 60 秒</p>
+  <p id="note">受控私网连接 · 默认不录制 · 主动录像最长 60 秒</p>
 </div>
 </main>
 <script>
 const el=id=>document.getElementById(id);
 const canvas=el("view"), ctx=canvas.getContext("2d");
 const qualityButtons=["qualitySd","qualityHd","qualityFhd"].map(el);
-let active=false, token="", last="0", first=0, frames=0, deadline=0;
-let pending, next, timer, expiry, url, warningTimer, warningBusy=false, volume=60, volumeBusy=false;
+let active=false, token="", last="0", first=0, frames=0;
+let pending, next, timer, url, warningTimer, warningBusy=false, volume=60, volumeBusy=false;
+let previewPaused=false;
 let selectedQuality="hd", qualityBusy=false, requestedQuality="";
 function showQualityControls(locked){
-  el("qualityPanel").hidden=!!locked;
+  el("qualityPanel").hidden=locked || previewPaused;
 }
 function setQualitySelection(value){
   if(!["sd","hd","fhd"].includes(value)) return;
@@ -151,10 +192,11 @@ function setQualitySelection(value){
 }
 function finish(reason){
   if(!active) return;
-  if(window.stopSpeaking) window.stopSpeaking(true);
+  if(window.stopVoiceAudio) window.stopVoiceAudio(true);
+  if(window.stopRecordingUI) window.stopRecordingUI();
   active=false;
   ctx.clearRect(0,0,canvas.width,canvas.height);
-  clearTimeout(next);clearTimeout(timer);clearTimeout(expiry);clearTimeout(warningTimer);
+  clearTimeout(next);clearTimeout(timer);clearTimeout(warningTimer);
   warningBusy=false;el("warn").disabled=false;el("warn").textContent="手动警告";el("warn").hidden=true;delete el("warn").dataset.state;
   volumeBusy=false;el("volDown").disabled=el("volUp").disabled=false;el("volumeRow").hidden=true;
   qualityBusy=false;requestedQuality="";el("qualityPanel").hidden=true;
@@ -168,11 +210,26 @@ function finish(reason){
   el("state").textContent="已停止接收";
   el("stats").textContent=frames+" 帧";
   el("note").textContent="再次查看，请回飞书私聊发送「看现场」。";
+  previewPaused=false;
 }
 function watch(ms){
   clearTimeout(timer);
+  if(previewPaused) return;
   timer=setTimeout(()=>finish("未收到新画面"),ms);
 }
+function setPreviewPaused(paused){
+  paused=!!paused;
+  if(previewPaused===paused) return;
+  previewPaused=paused;
+  if(paused){
+    el("qualityPanel").hidden=true;
+    clearTimeout(timer);
+    timer=null;
+  }else if(active){
+    watch(10000);
+  }
+}
+window.setPreviewPaused=setPreviewPaused;
 async function request(op,key){
   pending=new AbortController();
   const response=await fetch(op,{method:"POST",headers:{"X-Viewer":key,"X-After":last},
@@ -191,6 +248,13 @@ async function pull(){
     }
     const id=r.headers.get("X-Frame");
     if(!r.ok || r.headers.get("Content-Type")!=="image/jpeg" || !(Number(id)>Number(last))) throw Error();
+    const blob=await r.blob();
+    if(!active) return;
+    const img=new Image();
+    url=URL.createObjectURL(blob);
+    await new Promise((resolve,reject)=>{img.onload=resolve;img.onerror=reject;img.src=url;});
+    URL.revokeObjectURL(url);url=null;
+    if(!active || document.hidden) return finish("查看已结束");
     const quality=r.headers.get("X-Quality");
     const locked=r.headers.get("X-Quality-Locked")==="1";
     if(!locked && requestedQuality && quality!==requestedQuality){
@@ -200,17 +264,10 @@ async function pull(){
     requestedQuality="";
     showQualityControls(locked);
     if(quality!==selectedQuality) setQualitySelection(quality);
-    const blob=await r.blob();
-    if(!active) return;
-    const img=new Image();
-    url=URL.createObjectURL(blob);
-    await new Promise((resolve,reject)=>{img.onload=resolve;img.onerror=reject;img.src=url;});
-    URL.revokeObjectURL(url);url=null;
-    if(!active || document.hidden || performance.now()>=deadline) return finish("查看已结束");
+    el("videoCard").style.setProperty("--frame-ratio",img.width+"/"+img.height);
     if(canvas.width!==img.width || canvas.height!==img.height){
       canvas.width=img.width;canvas.height=img.height;
     }
-    el("videoCard").style.setProperty("--frame-ratio",img.width+"/"+img.height);
     ctx.drawImage(img,0,0);
     last=id;
     const now=performance.now();
@@ -219,28 +276,10 @@ async function pull(){
     el("label").textContent="";
     el("state").textContent=locked?"值守中 · 高清":"现场画面";
     if(frames===1 && window.prepareVoice) window.prepareVoice();
-    el("stats").textContent=fps+img.width+"×"+img.height+" · 剩余 "+Math.ceil((deadline-now)/1000)+" 秒";
+    el("stats").textContent=fps+img.width+"×"+img.height;
     watch(3000);
     next=setTimeout(pull,Math.max(0,150-(performance.now()-started)));
   }catch{finish("连接已中断");}
-}
-async function changeQuality(value){
-  if(!active || qualityBusy || requestedQuality || document.hidden || value===selectedQuality) return;
-  qualityBusy=true;
-  requestedQuality=value;
-  watch(10000);
-  qualityButtons.forEach(button=>button.disabled=true);
-  el("state").textContent="正在切换画质";
-  try{
-    const r=await fetch("quality",{method:"POST",cache:"no-store",credentials:"omit",redirect:"error",
-      headers:{"X-Viewer":token,"Content-Type":"text/plain"},body:value});
-    if(!r.ok && active){
-      requestedQuality="";
-      el("state").textContent=r.status===403?"查看凭证已失效":r.status===409?"值守中暂不能切换画质":"画质切换失败";
-    }
-  }catch{requestedQuality="";if(active) el("state").textContent="画质切换失败，请检查连接";}
-  qualityBusy=false;
-  qualityButtons.forEach(button=>button.disabled=false);
 }
 async function begin(key){
   if(active || document.hidden) return;
@@ -250,7 +289,6 @@ async function begin(key){
   el("state").textContent="正在确认";
   watch(5000);
   try{
-    const started=performance.now();
     const r=await request("claim",key);
     el("pin").value="";
     if(r.status===403){
@@ -261,19 +299,36 @@ async function begin(key){
     const value=await r.text();
     if(!active) return;
     token=value;
-    deadline=started+Number(r.headers.get("X-Remaining-Ms"));
-    expiry=setTimeout(()=>finish("查看已到期"),deadline-performance.now());
     const initialVolume=Number(r.headers.get("X-Volume"));
     if(Number.isInteger(initialVolume) && initialVolume>=20 && initialVolume<=100) volume=initialVolume;
     el("volText").textContent="音量 "+volume;
     el("entry").hidden=true;el("warn").hidden=false;el("warn").disabled=false;el("volumeRow").hidden=false;el("end").hidden=false;
     el("label").textContent="正在启动相机…";
     el("state").textContent="已确认";
+    if(window.prepareRecording) window.prepareRecording();
     watch(10000);
     pull();
   }catch{finish("入口已关闭或无法连接");}
 }
 el("start").onclick=()=>begin(el("pin").value);
+async function changeQuality(value){
+  if(!active || qualityBusy || requestedQuality || previewPaused || document.hidden || value===selectedQuality) return;
+  qualityBusy=true;
+  requestedQuality=value;
+  watch(10000);
+  qualityButtons.forEach(button=>button.disabled=true);
+  el("state").textContent="正在切换画质";
+  try{
+    const r=await fetch("quality",{method:"POST",cache:"no-store",credentials:"omit",redirect:"error",
+      headers:{"X-Viewer":token,"Content-Type":"text/plain"},body:value});
+    if(!r.ok && active){
+      requestedQuality="";
+      el("state").textContent=r.status===403?"查看凭证已失效":"画质切换失败";
+    }
+  }catch{requestedQuality="";if(active) el("state").textContent="画质切换失败，请检查连接";}
+  qualityBusy=false;
+  qualityButtons.forEach(button=>button.disabled=false);
+}
 qualityButtons.forEach(button=>{
   button.onclick=()=>changeQuality(button.dataset.quality);
 });
@@ -330,5 +385,6 @@ window.addEventListener("offline",()=>finish("网络已断开"));
 window.addEventListener("pagehide",()=>finish("查看已结束"));
 document.addEventListener("visibilitychange",()=>{if(document.hidden) finish("查看已结束");});
 </script>
+<!--recording-->
 <!--voice-->
 </html>

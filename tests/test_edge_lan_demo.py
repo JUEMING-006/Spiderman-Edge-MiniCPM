@@ -1,8 +1,10 @@
 """Real loopback HTTP and synthetic frames. No network device or Feishu account."""
 from http.client import HTTPConnection
 from io import BytesIO
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import threading
 from types import SimpleNamespace
 import time
 import unittest
@@ -10,11 +12,42 @@ from unittest.mock import Mock, patch
 from zipfile import ZipFile
 
 from board.edge.permissions import Access, Policy
-from board.edge.lan_voice import H5Signer, pcm
+from board.edge.recording import RecordingArtifact, RecordingController
+from board.edge.lan_voice import AUDIO_TRANSPORT, H5Signer, pcm
 from board.edge.service import Commands, Link, Monitor
 from board.edge.command_agent import AgentAction
 from spiderman.notifications.feishu_output import Receipt
 from tests.test_edge_remote import CONFIG, FakeCamera, FakeLease, message, sample
+
+
+class FakeRecordingBackend:
+    def __init__(self, folder):
+        self.path = Path(folder) / "recording.mp4"
+        self.started = []
+        self.cancelled = 0
+        self.finished = 0
+        self.cleaned = 0
+
+    def start(self, *, duration_ms):
+        self.started.append(duration_ms)
+
+    def finish(self):
+        self.finished += 1
+        self.path.write_bytes(b"\x00\x00\x00\x18ftypmp42synthetic-recording")
+        return RecordingArtifact(
+            path=self.path, duration_ms=3000, size_bytes=self.path.stat().st_size,
+            has_video=True, has_audio=True,
+        )
+
+    def cancel(self):
+        self.cancelled += 1
+        self.path.unlink(missing_ok=True)
+
+    def cleanup(self, path):
+        if Path(path) != self.path:
+            raise ValueError("foreign recording path")
+        self.cleaned += 1
+        self.path.unlink(missing_ok=True)
 
 
 class DemoTests(unittest.TestCase):
@@ -107,9 +140,22 @@ class DemoTests(unittest.TestCase):
         self.demo.last_pull -= 5
         self.released()
 
-    def test_expiry(self):
+    def test_unclaimed_invitation_expires(self):
+        self.start()
+        self.demo.deadline = time.monotonic()-1
+        self.m.step(lambda: 1200)
+        self.assertIsNone(self.m.live)
+        self.assertEqual(self.cam.opens, 0)
+
+    def test_claimed_view_has_no_fixed_wall_clock_limit(self):
         self.viewing()
         self.demo.deadline = time.monotonic()-1
+        self.m.step(lambda: 1300)
+        self.assertIs(self.m.live, self.demo)
+        status, data, headers = self.http("frame", self.key)
+        self.assertEqual((status, data), (200, sample().jpeg))
+        self.assertEqual(headers["X-View-Mode"], "heartbeat")
+        self.assertEqual(self.http("stop", self.key)[0], 204)
         self.released()
 
     def test_live_quality_switch_waits_for_new_frame_and_rejects_late_old_frame(self):
@@ -131,7 +177,7 @@ class DemoTests(unittest.TestCase):
         self.assertIsNone(self.m.live)
         self.assertEqual((self.cam.opens, self.cam.closes), (2, 2))
 
-    def test_live_camera_failure_reports_startup_reason(self):
+    def test_live_camera_failure_does_not_claim_a_busy_marker(self):
         self.m.send = Mock()
         self.m._open_camera = Mock(side_effect=OSError("unsupported"))
         self.m._start_demo()
@@ -216,6 +262,7 @@ class DemoTests(unittest.TestCase):
         for opt in (False, True):
             with ZipFile(BytesIO(package(lan_demo=opt))) as z:
                 self.assertEqual("lan_demo.html" in z.namelist(), opt)
+                self.assertEqual("lan_recording.js" in z.namelist(), opt)
                 self.assertEqual("lan_voice.js" in z.namelist(), opt)
                 self.assertEqual("h5-sdk.js" in z.namelist(), opt)
         sdk.assert_called_once()
@@ -260,10 +307,13 @@ class DemoTests(unittest.TestCase):
         self.assertIn(demo.view_url, str(demo.card()))
         self.assertIn("无需输入验证码", str(demo.card()))
         script = Path("board/edge/lan_voice.js").read_text("utf-8")
-        for text in ("开始说话", "暂停说话", "button.onclick"):
+        for text in ("听现场", "停止听现场", "开始说话", "暂停说话",
+                     "listenButton.onclick", "speakButton.onclick",
+                     "X-Full-Duplex", AUDIO_TRANSPORT):
             self.assertIn(text, script)
-        self.assertIn("queue.push(bytes)", script)
-        self.assertIn("pump(turn)", script)
+        self.assertIn("queue.push(part.slice())", script)
+        self.assertIn("pcmFromFrame", script)
+        self.assertIn("pump(speakTurn)", script)
         self.assertNotIn("按住说话", script)
         self.assertNotIn("松开停止", script)
         page = Path("board/edge/lan_demo.html").read_text("utf-8")
@@ -273,16 +323,23 @@ class DemoTests(unittest.TestCase):
         self.assertIn('fetch("alarm"', page)
         self.assertIn('id="volDown"', page)
         self.assertIn('fetch("volume"', page)
+        self.assertIn('<meta name="showBottomNavBar" content="false" lk-config>', page)
+        self.assertIn('<meta name="navBgColor" content="F4F1E9,F4F1E9" lk-config>', page)
+        self.assertIn('id="voiceSlot"', page)
+        self.assertIn('id="recordSlot"', page)
+        self.assertIn('id="recordStart"', page)
+        self.assertIn("window.prepareRecording", page)
+        self.assertIn('id="listenButton"', page)
+        self.assertIn('id="speakButton"', page)
         self.assertIn('data-quality="sd"', page)
         self.assertIn('data-quality="hd"', page)
         self.assertIn('data-quality="fhd"', page)
         self.assertIn('fetch("quality"', page)
-        self.assertIn('<meta name="showBottomNavBar" content="false" lk-config>', page)
-        self.assertIn('<meta name="navBgColor" content="F4F1E9,F4F1E9" lk-config>', page)
-        self.assertIn('id="voiceSlot"', page)
         self.assertIn("min-height:100dvh", page)
         self.assertIn("@media(max-height:720px)", page)
         self.assertLess(page.index('name="showBottomNavBar"'), page.index('src="h5-sdk.js"'))
+        self.assertEqual(demo.server.daemon_threads, True)
+        self.assertEqual(demo.server.RequestHandlerClass.protocol_version, "HTTP/1.1")
 
     @patch("board.edge.live.Audio")
     def test_speaker_only_while_pressed(self, audio):
@@ -321,6 +378,154 @@ class DemoTests(unittest.TestCase):
         audio.return_value.write.assert_called_once_with(bytes(2048))
         audio.return_value.read.assert_not_called()
         audio.return_value.stop.assert_called()
+
+    def test_mute_join_does_not_block_video_publication_or_frame_requests(self):
+        self.viewing("现场演示")
+        entered, release, published = (threading.Event(), threading.Event(),
+                                       threading.Event())
+
+        class SlowSpeaker:
+            active = True
+
+            def stop(self):
+                entered.set()
+                release.wait(2)
+
+        self.demo.signer = object()
+        self.demo.signed = b"{}"
+        self.demo.speaker = SlowSpeaker()
+        self.demo.audio_direction = "phone"
+        self.demo.audio_turn = 1
+        result = []
+        worker = threading.Thread(
+            target=lambda: result.append(self.demo.request(
+                "mute", "127.0.0.1", self.key, "0", "1")))
+        worker.start()
+        try:
+            self.assertTrue(entered.wait(1))
+            self.demo.publish(sample().jpeg)
+            publisher = threading.Thread(
+                target=lambda: (self.demo.publish(b"next"), published.set()))
+            publisher.start()
+            self.assertTrue(published.wait(0.3),
+                            "audio join held the shared page lock")
+            publisher.join(1)
+            self.assertEqual(self.http("frame", self.key)[0], 200)
+        finally:
+            release.set()
+            worker.join(2)
+        self.assertEqual(result, [(204,)])
+        self.assertIsNone(self.demo.speaker)
+
+    def test_rejected_post_closes_unread_body_before_http_reuse(self):
+        self.viewing("现场演示")
+        c = HTTPConnection(self.demo.host, timeout=2)
+        try:
+            c.request("POST", self.demo.path + "claim", body=b"ABCD", headers={
+                "Origin": "http://invalid.example",
+                "X-Viewer": "",
+                "X-After": "0",
+                "X-Turn": "",
+            })
+            response = c.getresponse()
+            self.assertEqual(response.status, 403)
+            self.assertEqual(response.getheader("Connection"), "close")
+            response.read()
+        finally:
+            c.close()
+
+    @patch("board.edge.live.Audio")
+    def test_half_duplex_listen_and_speak_are_mutually_exclusive(self, audio):
+        def microphone_frame():
+            time.sleep(0.01)
+            return bytes(1920)
+
+        audio.return_value.read.side_effect = microphone_frame
+        self.m.save_policy(Policy(("连线", "喊话", "现场回话"),
+                                  standby=True, web=True))
+        self.m.signer = H5Signer({"app_id": "app_fixture", "secret": "local_only"},
+                                 lambda _: "fake_ticket")
+        original = Path.read_bytes
+        with patch.object(Path, "read_bytes",
+                          lambda p: b"fixture" if p.name == "h5-sdk.js" else original(p)):
+            self.viewing("网页喊话")
+        status, _, headers = self.http("config", self.key)
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["X-Audio-Transport"], AUDIO_TRANSPORT)
+        self.assertEqual(headers["X-Audio-Mode"], "half-duplex")
+        self.assertEqual(headers["X-Full-Duplex"], "0")
+        self.assertEqual((headers["X-Speak"], headers["X-Listen"]), ("1", "1"))
+
+        self.assertEqual(self.http("listen", self.key, turn="1")[0], 204)
+        self.assertTrue(self.demo.listening)
+        self.assertFalse(self.demo.speaking)
+        deadline = time.monotonic() + 1
+        while True:
+            status, chunk, headers = self.http("ear", self.key, turn="1", after="0")
+            if status == 200 or time.monotonic() >= deadline:
+                break
+            self.assertEqual(status, 204)
+            time.sleep(0.01)
+        self.assertEqual((status, chunk), (200, bytes(7680)))
+        self.assertGreaterEqual(int(headers["X-Audio"]), 1)
+
+        # Starting the other direction invalidates the first turn and stops it.
+        self.assertEqual(self.http("talk", self.key, turn="1")[0], 409)
+        self.assertEqual(self.http("talk", self.key, turn="2")[0], 204)
+        self.assertFalse(self.demo.listening)
+        self.assertTrue(self.demo.speaking)
+        self.assertEqual(self.http("ear", self.key, turn="2", after="1")[0], 409)
+        self.assertEqual(self.http("pcm", self.key, turn="2", after="1",
+                                   body=bytes(2048))[0], 204)
+
+        self.assertEqual(self.http("listen", self.key, turn="3")[0], 204)
+        self.assertFalse(self.demo.speaking)
+        self.assertTrue(self.demo.listening)
+        deadline = time.monotonic() + 1
+        while True:
+            status = self.http("ear", self.key, turn="3", after="0")[0]
+            if status == 200 or time.monotonic() >= deadline:
+                break
+            self.assertEqual(status, 204)
+            time.sleep(0.01)
+        self.assertEqual(status, 200)
+        self.assertEqual(self.http("mute", self.key, turn="3")[0], 204)
+        self.assertFalse(self.demo.listening)
+        self.assertFalse(self.demo.speaking)
+        audio.return_value.read.assert_called()
+        audio.return_value.write.assert_called_with(bytes(2048))
+        audio.return_value.stop.assert_called()
+
+    @patch("board.edge.live.Audio")
+    def test_phone_audio_only_advertises_only_its_available_direction(self, audio):
+        audio.return_value.write.side_effect = lambda data: None
+        self.m.save_policy(Policy(("连线", "喊话"), standby=True, web=True))
+        self.m.signer = H5Signer({"app_id": "app_fixture", "secret": "local_only"},
+                                 lambda _: "fake_ticket")
+        original = Path.read_bytes
+        with patch.object(Path, "read_bytes",
+                          lambda p: b"fixture" if p.name == "h5-sdk.js" else original(p)):
+            self.viewing("网页喊话")
+        status, _, headers = self.http("config", self.key)
+        self.assertEqual(status, 200)
+        self.assertEqual((headers["X-Speak"], headers["X-Listen"]), ("1", "0"))
+        self.assertEqual(self.http("listen", self.key)[0], 403)
+        self.assertEqual(self.http("talk", self.key, turn="2")[0], 204)
+
+    def test_closing_unified_audio_permission_ends_live_session(self):
+        self.m.signer = H5Signer({"app_id": "app_fixture", "secret": "local_only"},
+                                 lambda _: "fake_ticket")
+        self.m.save_policy(Policy(("连线", "喊话", "现场回话"),
+                                  standby=True, web=True))
+        original = Path.read_bytes
+        with patch.object(Path, "read_bytes",
+                          lambda p: b"fixture" if p.name == "h5-sdk.js" else original(p)):
+            self.viewing("网页喊话")
+        self.m.command("关闭现场音频", 1201)
+        self.released()
+        policy = self.m.access.policy
+        self.assertNotIn("喊话", policy.allowed)
+        self.assertNotIn("现场回话", policy.allowed)
 
     def test_android_pcm(self):
         import wave
@@ -395,6 +600,99 @@ class DemoTests(unittest.TestCase):
         self.m.step(lambda: 1100)
         self.assertEqual(self.cam.opens, 1)
 
+    def _open_menu_view(self):
+        self.m.menu = self.link.send
+        self.m.signer = Mock()
+        self.link.output.update_card.return_value = Receipt("accepted", "om_card")
+        self.m.show_status()
+        self.link.deliver_one(*self.link.outbox.get_nowait())
+        self.demo = self.m._pending_demo
+        self.assertIsNotNone(self.demo)
+        self.assertTrue(self.link.outbox.empty())
+        status, key, _ = self.http("claim", self.demo.pin)
+        self.assertEqual(status, 200)
+        self.key = key.decode()
+        self.m.step(lambda: 1000)
+
+    def test_direct_view_folds_and_ends_on_original_menu_only(self):
+        self._open_menu_view()
+        self.link.deliver_one(*self.link.outbox.get_nowait())
+        mid, body = self.link.output.update_card.call_args.args
+        self.assertEqual(mid, "om_card")
+        self.assertEqual(self.link.sent_menu.menu.actions, ("结束查看",))
+        self.assertEqual(body["elements"][1]["actions"][0]["text"]["content"], "结束")
+        self.assertNotIn("url", str(body))
+        self.assertNotIn("授权", str(body))
+        self.assertEqual(self.http("frame", self.key)[0], 204)
+        self.m.step(lambda: 1100)
+        self.assertEqual(self.cam.opens, 1)
+        self.demo.stop()
+        self.m.step(lambda: 1200)
+        self.link.deliver_one(*self.link.outbox.get_nowait())
+        self.assertIsNone(self.m.live)
+        self.assertIsNone(self.m.owner)
+        self.assertIsNone(self.m._pending_demo)
+        mid, body = self.link.output.update_card.call_args.args
+        self.assertEqual(mid, "om_card")
+        self.assertIn("现场连接已结束", str(body))
+        self.assertEqual(body["elements"][1]["actions"][0]["text"]["content"], "菜单")
+        self.assertNotIn("url", str(body))
+        self.assertEqual(self.link.sent_menu.menu.actions, ("状态",))
+        callback = json.loads(Path("examples/feishu/edge-action-v3.json").read_text("utf8"))
+        callback["event"]["context"]["open_message_id"] = mid
+        callback["event"]["action"]["value"] = body["elements"][1]["actions"][0]["value"]
+        self.assertEqual(self.link.receive_button(callback)["type"], "info")
+        self.link.poll(self.commands, self.m, 1300)
+        self.link.deliver_one(*self.link.outbox.get_nowait())
+        self.assertIn("看现场", str(self.link.output.update_card.call_args.args[1]))
+        self.assertEqual(self.link.output.update_card.call_count, 3)
+        self.link.output.send_card.assert_called_once()
+        self.link.output.send_text.assert_not_called()
+        self.assertTrue(self.link.outbox.empty())
+
+    def test_view_disconnected_before_first_frame_only_folds_the_original(self):
+        self.m.menu = self.link.send
+        self.m.signer = Mock()
+        self.link.output.update_card.return_value = Receipt("accepted", "om_card")
+        self.m.show_status()
+        self.link.deliver_one(*self.link.outbox.get_nowait())
+        self.demo = self.m._pending_demo
+        self.assertEqual(self.http()[0], 200)
+        self.m.step(lambda: 900)
+        self.assertTrue(self.link.outbox.empty())
+        status, key, _ = self.http("claim", self.demo.pin)
+        self.assertEqual(status, 200)
+        self.assertEqual(self.http("stop", key.decode())[0], 204)
+        self.m.step(lambda: 1000)
+        self.link.deliver_one(*self.link.outbox.get_nowait())
+        self.assertEqual(self.link.sent_menu.menu.view_phase, "ended")
+        self.assertEqual(self.cam.opens, 0)
+        self.link.output.send_card.assert_called_once()
+
+    def test_direct_view_late_close_does_not_replace_another_page(self):
+        self._open_menu_view()
+        self.link.deliver_one(*self.link.outbox.get_nowait())
+        self.m.command("更多", 1100, from_card=True)
+        self.link.deliver_one(*self.link.outbox.get_nowait())
+        current = self.link.sent_menu
+        self.demo.stop()
+        self.m.step(lambda: 1200)
+        self.link.deliver_one(*self.link.outbox.get_nowait())
+        self.assertIs(self.link.sent_menu, current)
+        self.assertEqual(self.link.output.update_card.call_count, 2)
+        self.link.output.send_card.assert_called_once()
+
+    def test_direct_view_failed_or_unknown_patch_never_sends_duplicate_menu(self):
+        self._open_menu_view()
+        self.link.output.update_card.side_effect = [Receipt("unknown"), Receipt("failed")]
+        self.link.deliver_one(*self.link.outbox.get_nowait())
+        self.m.command("结束查看", 1100, from_card=True)
+        self.link.deliver_one(*self.link.outbox.get_nowait())
+        self.assertEqual(self.link.output.update_card.call_count, 2)
+        self.link.output.send_card.assert_called_once()
+        self.link.output.send_text.assert_not_called()
+        self.assertTrue(self.link.outbox.empty())
+
     def test_new_command_sends_new_status_card_and_card_action_patches_existing(self):
         link = Link(CONFIG["chat_id"])
         link.output = Mock(disconnects=0, reconnected_at=0)
@@ -453,3 +751,144 @@ class DemoTests(unittest.TestCase):
         self.link.poll(self.commands, self.m, 1600)
         audio.set_volume.assert_called_once_with(60)
         self.link.agent.plan.assert_called_once()
+
+    def recording_view(self, allowed=("回图", "连线", "喊话", "现场回话")):
+        self.m.save_policy(Policy(
+            allowed, standby=True, web=True))
+        backend = FakeRecordingBackend(Path(self.m.access.path).parent)
+        self.uploads = []
+
+        def upload(chat_id, artifact, *, still_fresh):
+            self.assertTrue(still_fresh())
+            self.uploads.append((chat_id, Path(artifact.path)))
+            return Receipt("accepted", "om_recording")
+
+        self.m.recording = RecordingController(backend, upload)
+        self.m.recording_chat = CONFIG["chat_id"]
+        self.viewing()
+        self.assertEqual(self.http("frame", self.key)[0], 200)
+        self.m.step(lambda: 1300)
+        return backend
+
+    def test_recording_start_timeout_uploads_once_and_releases_resources(self):
+        backend = self.recording_view()
+        status, data, _ = self.http("record/status", self.key)
+        self.assertEqual(status, 200)
+        self.assertTrue(json.loads(data)["available"])
+        self.assertEqual(self.http("record/start", self.key, body=b"15")[0], 202)
+        self.m.step(lambda: 1400)
+        self.assertEqual(backend.started, [15000])
+        self.assertEqual(self.m.recording.view()["state"], "recording")
+        self.assertIsNone(self.m.owner)
+        opens = self.cam.opens
+        self.m.step(lambda: 16400)
+        worker = self.m._recording_worker
+        self.assertIsNotNone(worker)
+        worker.join(2)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(self.cam.opens, opens)
+        self.m.step(lambda: 16401)
+        self.assertEqual(len(self.uploads), 1)
+        self.assertEqual(self.uploads[0][0], CONFIG["chat_id"])
+        self.assertFalse(backend.path.exists())
+        status, data, _ = self.http("record/status", self.key)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(data)["state"], "complete")
+
+    def test_recording_stop_sends_finished_video_and_cancel_never_uploads(self):
+        backend = self.recording_view()
+        self.assertEqual(self.http("record/start", self.key, body=b"30")[0], 202)
+        self.m.step(lambda: 1400)
+        self.assertEqual(self.http("record/stop", self.key)[0], 202)
+        self.m.step(lambda: 2001)
+        worker = self.m._recording_worker
+        self.assertIsNotNone(worker)
+        worker.join(2)
+        self.m.step(lambda: 2100)
+        self.assertEqual(len(self.uploads), 1)
+        self.assertFalse(backend.path.exists())
+
+        self.assertEqual(self.http("record/start", self.key, body=b"15")[0], 202)
+        self.m.step(lambda: 2200)
+        self.assertEqual(self.http("record/cancel", self.key)[0], 202)
+        self.m.step(lambda: 2300)
+        worker = self.m._recording_worker
+        worker.join(2)
+        self.m.step(lambda: 2400)
+        self.assertEqual(len(self.uploads), 1)
+        self.assertEqual(self.m.recording.view()["state"], "cancelled")
+        self.assertEqual(backend.cancelled, 1)
+
+    def test_recording_page_disconnect_cancels_and_deletes_partial_file(self):
+        backend = self.recording_view()
+        self.assertEqual(self.http("record/start", self.key, body=b"60")[0], 202)
+        self.m.step(lambda: 1400)
+        self.assertEqual(self.http("stop", self.key)[0], 204)
+        self.m.step(lambda: 1600)
+        worker = self.m._recording_worker
+        self.assertIsNotNone(worker)
+        worker.join(2)
+        self.m.step(lambda: 1700)
+        self.assertEqual(self.uploads, [])
+        self.assertEqual(backend.cancelled, 1)
+        self.assertFalse(backend.path.exists())
+        self.assertIsNone(self.m.live)
+
+    def test_all_stop_releases_recording_without_upload(self):
+        backend = self.recording_view()
+        self.assertEqual(self.http("record/start", self.key, body=b"60")[0], 202)
+        self.m.step(lambda: 1400)
+        self.m.command("全部停止", 1500)
+        self.assertEqual(backend.cancelled, 1)
+        self.assertEqual(self.uploads, [])
+        self.assertFalse(backend.path.exists())
+
+    def test_recording_revocation_cancels_before_upload(self):
+        backend = self.recording_view()
+        self.assertEqual(self.http("record/start", self.key, body=b"30")[0], 202)
+        self.m.step(lambda: 1400)
+        self.m.save_policy(Policy(
+            ("回图", "连线", "喊话"), standby=True, web=True))
+        self.m.step(lambda: 1500)
+        worker = self.m._recording_worker
+        self.assertIsNotNone(worker)
+        worker.join(2)
+        self.m.step(lambda: 1600)
+        self.assertEqual(self.uploads, [])
+        self.assertEqual(self.m.recording.view()["state"], "cancelled")
+        self.assertFalse(backend.path.exists())
+
+    def test_recording_requires_existing_media_audio_and_web_grants(self):
+        backend = self.recording_view(("回图", "连线", "喊话"))
+        status, data, _ = self.http("record/status", self.key)
+        self.assertEqual(status, 200)
+        self.assertFalse(json.loads(data)["available"])
+        self.assertEqual(self.http("record/start", self.key, body=b"15")[0], 409)
+        self.assertEqual(backend.started, [])
+
+    def test_link_uploads_recording_only_to_bound_chat_with_dynamic_authority(self):
+        folder = Path(self.m.access.path).parent
+        path = folder / "recording.mp4"
+        data = b"\x00\x00\x00\x18ftypmp42synthetic-recording"
+        path.write_bytes(data)
+        artifact = RecordingArtifact(
+            path=path, duration_ms=14900, size_bytes=len(data),
+            has_video=True, has_audio=True)
+        self.link.output.is_connected.return_value = True
+        self.link.output.send_video.return_value = Receipt("accepted", "om_video")
+        allowed = [True]
+        receipt = self.link.video(
+            CONFIG["chat_id"], artifact, still_fresh=lambda: allowed[0])
+        self.assertEqual(receipt.status, "accepted")
+        args = self.link.output.send_video.call_args
+        self.assertEqual(args.args, (CONFIG["chat_id"], data))
+        self.assertEqual(args.kwargs["duration_seconds"], 15)
+        self.assertTrue(args.kwargs["still_fresh"]())
+        allowed[0] = False
+        self.assertFalse(args.kwargs["still_fresh"]())
+
+        allowed[0] = True
+        self.assertEqual(
+            self.link.video("oc_other", artifact, still_fresh=lambda: True).status,
+            "failed")
+        self.assertEqual(self.link.output.send_video.call_count, 1)

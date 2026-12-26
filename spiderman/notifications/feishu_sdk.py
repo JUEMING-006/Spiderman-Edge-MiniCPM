@@ -5,7 +5,7 @@ import logging
 import sys
 
 from .feishu_input import decode_payload
-from .feishu_output import FeishuOutput, _SEND, _UPLOAD
+from .feishu_output import FeishuOutput, _FILES, _SEND, _UPLOAD
 
 
 def _fields(obj, *names):
@@ -85,6 +85,15 @@ def _output(client, im):
                 request = im.CreateImageRequest.builder().request_body(body).build()
                 response = client.im.v1.image.create(request)
             fields = ("image_key",)
+        elif path == _FILES:
+            with BytesIO(payload["file"]) as video:
+                body = (im.CreateFileRequestBody.builder()
+                        .file_type(payload["file_type"])
+                        .file_name(payload["file_name"])
+                        .duration(payload["duration"]).file(video).build())
+                request = im.CreateFileRequest.builder().request_body(body).build()
+                response = client.im.v1.file.create(request)
+            fields = ("file_key",)
         elif path == _SEND:
             body = im.CreateMessageRequestBody(payload)
             request = (im.CreateMessageRequest.builder().receive_id_type("chat_id")
@@ -96,7 +105,8 @@ def _output(client, im):
         return {"code": response.code, "data": _fields(response.data, *fields)}
 
     def post(path, payload):
-        operation = "upload" if path == _UPLOAD else "message"
+        operation = ("upload" if path == _UPLOAD
+                     else "video_upload" if path == _FILES else "message")
         try:
             result = request(path, payload)
         except ObtainAccessTokenException as exc:
@@ -123,7 +133,9 @@ def _output(client, im):
             _diagnose(operation, "unexpected_chat")
         elif path == _SEND and data.get("msg_type", payload["msg_type"]) != payload["msg_type"]:
             _diagnose(operation, "unexpected_type")
-        elif not data.get("image_key" if path == _UPLOAD else "message_id"):
+        elif not data.get({
+            _UPLOAD: "image_key", _FILES: "file_key",
+        }.get(path, "message_id")):
             _diagnose(operation, "missing_receipt")
         return result
 

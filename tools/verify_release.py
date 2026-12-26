@@ -19,6 +19,7 @@ _SECRET = re.compile(rb"-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:ghp_|github_pat_|s
 _REVIEWED_WEB = frozenset({
     "board/edge/lan_demo.html",
     "board/edge/lan_probe.html",
+    "board/edge/lan_recording.js",
     "board/edge/lan_voice.js",
     "board/edge/web_center.css",
     "board/edge/web_center.html",
@@ -36,6 +37,12 @@ _REVIEWED_BRAND = {
     "assets/branding/preview.png": (158487, "22f64be655ce9fcd6a070e3099a89345be7990f432781ab012ce0eb42d979f5f"),
     "assets/branding/symbol.svg": (1884, "58dddb07e98edb4c1efa9203c89b85ae225571a44354f5ceba2dbc6c0ccbf002"),
     "board/edge/icon.png": (12932, "e6601a2801509e1905a5a66de2186649d74312a3fc152b87d67bda6c564ed741"),
+}
+# One reviewed, optimized 640x480 JPEG is the only pet bitmap. Motion is
+# rendered locally as small overlays; no GIF, video or second full frame ships.
+_REVIEWED_PET = {
+    "board/edge/pet_bg.jpg": (
+        29932, "0d6e2f25a893060d69ddcec48f0a26805c2f408fe740c855c2a2d1a08c74a69e"),
 }
 # These are the reviewed 16 kHz mono signed 16-bit little-endian PCM prompts.
 # Also pin the generator's prompt and asset-mapping source, not its dependencies.
@@ -59,6 +66,10 @@ _REVIEWED_AUDIO = {
     "board/edge/alert_audio/person.pcm": (
         52090, "b00d7b1727165637ab8442fac3be42904a26cca56ef886da34ecbb1bb051b367"),
 }
+_WAKE_BANK = "board/edge/wake_audio.bank"
+_WAKE_GENERATOR = "tools/generate_wake_audio.py"
+_WAKE_HASH = "088c829e6d2ee0a592f270577e51a2f99731c4de89cdec895c8594a661dac629"
+_WAKE_SOURCE_HASH = "7c432fecddcca37437bdd667ce5f212ecd663116987f4bbce0c9d1ee090d9c5c"
 _AUDIO_MIN_SAMPLES, _AUDIO_MAX_SAMPLES = 16000, 64000
 
 
@@ -88,6 +99,13 @@ def _check_brand(name, data):
         raise ValueError("invalid PNG brand asset")
 
 
+def _check_pet(name, data):
+    expected_bytes, expected_digest = _REVIEWED_PET[name]
+    if (len(data) != expected_bytes or not data.startswith(b"\xff\xd8")
+            or not data.endswith(b"\xff\xd9") or sha256(data).hexdigest() != expected_digest):
+        raise ValueError("unapproved or invalid pet image")
+
+
 def check_archive(archive):
     """Fail closed on unexpected media or local files. Never print their contents."""
     for entry in archive.infolist():
@@ -114,14 +132,20 @@ def check_archive(archive):
                                      "android/androidmanifest.xml",
                                      "android/viewer.java", "android/session.java"})
         reviewed = (check_name in _REVIEWED_WEB or check_name in _REVIEWED_AUDIO
-                    or check_name in _REVIEWED_BRAND)
+                    or check_name in _REVIEWED_BRAND or check_name in _REVIEWED_PET
+                    or check_name == _WAKE_BANK)
         if not (ordinary or reviewed):
             raise ValueError("unexpected file type in source archive")
         data = archive.read(entry)
-        if check_name in _REVIEWED_AUDIO:
+        if check_name == _WAKE_BANK:
+            if sha256(data).hexdigest() != _WAKE_HASH:
+                raise ValueError("unapproved wake audio bank")
+        elif check_name in _REVIEWED_AUDIO:
             _check_audio(check_name, data)
         elif check_name in _REVIEWED_BRAND:
             _check_brand(check_name, data)
+        elif check_name in _REVIEWED_PET:
+            _check_pet(check_name, data)
         elif check_name in _REVIEWED_WEB:
             try:
                 data.decode("utf-8")
@@ -145,10 +169,13 @@ def check_release_archive(archive):
         if not entry.is_dir():
             files.add(str(key))
     required = (_REVIEWED_WEB | frozenset(_REVIEWED_AUDIO) | frozenset(_REVIEWED_BRAND)
-                | {_AUDIO_GENERATOR, _AUDIO_PROMPTS})
+                | frozenset(_REVIEWED_PET)
+                | {_AUDIO_GENERATOR, _AUDIO_PROMPTS, _WAKE_BANK, _WAKE_GENERATOR})
     missing = sorted(required - files)
     if missing:
         raise ValueError("missing release asset: " + ", ".join(missing))
+    if sha256(archive.read(_WAKE_GENERATOR)).hexdigest() != _WAKE_SOURCE_HASH:
+        raise ValueError("wake audio generator differs from reviewed source")
     if sha256(archive.read(_AUDIO_GENERATOR)).hexdigest() != _AUDIO_GENERATOR_SHA256:
         raise ValueError("audio generator differs from reviewed source")
     if sha256(archive.read(_AUDIO_PROMPTS)).hexdigest() != _AUDIO_PROMPTS_SHA256:

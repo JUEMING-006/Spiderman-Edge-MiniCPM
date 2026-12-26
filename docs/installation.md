@@ -55,3 +55,7 @@ python -m tools.install_edge --install-features
 | 加入网页和临时 MAP 授权 | `python -m tools.install_edge --update-app --lan-demo --map-demo` |
 
 首次打包私网页面需要联网获取通过摘要校验的飞书 JS SDK。每次需要保留私网页面时带上 `--lan-demo`。个人密钥仅在掩码窗口输入。临时密钥重启失效。已配置的持久密钥优先，更新应用不会删除它。使用 `--map-persist` 前阅读[授权与费用](privacy.md)。升级会校验运行锁并备份应用。遇到占用或版本不匹配时停止操作，保留现场配置，确认设备与旧版本后再按对应源码恢复。
+
+## 小巡与带声录像
+
+[小巡操作说明](xiaoxun.md)列出了模型、权限和互斥条件。板端唤醒默认关闭。只体验飞书文字查询时无需开麦。带声录像需要私网页面、FFmpeg 和飞书资源权限。

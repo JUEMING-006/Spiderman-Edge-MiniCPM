@@ -1,5 +1,6 @@
 """All payloads, responses and failures are local fixtures."""
 import json
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, call
 
@@ -8,7 +9,9 @@ from spiderman.notifications.feishu_output import FeishuOutput, Receipt
 
 CHAT = "oc_example"
 JPEG = b"\xff\xd8\xff\xe0synthetic\xff\xd9"
+MP4 = b"\x00\x00\x00\x18ftypmp42synthetic"
 UPLOADED = {"code": 0, "data": {"image_key": "img_fixture"}}
+FILE_UPLOADED = {"code": 0, "data": {"file_key": "file_fixture"}}
 ACCEPTED = {"code": 0, "data": {"message_id": "om_fixture", "chat_id": CHAT}}
 REJECTED = {"code": 230035, "msg": "private content", "data": {"message_id": "om_private"}}
 
@@ -91,3 +94,93 @@ class FeishuOutputTests(unittest.TestCase):
             self.assertEqual(self.bot.send_photo(CHAT, jpeg), Receipt("failed"))
         self.assertEqual(self.bot.send_text(CHAT, " "), Receipt("failed"))
         self.post.assert_not_called()
+
+    def test_video_uses_file_upload_then_media_message_and_checks_freshness(self):
+        self.post.side_effect = [FILE_UPLOADED, ACCEPTED]
+        receipt = self.bot.send_video(
+            CHAT, MP4, duration_seconds=15, file_name="edge-15s.mp4")
+        self.assertEqual(receipt, Receipt("accepted", "om_fixture"))
+        self.assertEqual(self.post.call_args_list, [
+            call("/open-apis/im/v1/files", {
+                "file_type": "mp4", "file_name": "edge-15s.mp4",
+                "duration": 15, "file": MP4,
+            }),
+            call("/open-apis/im/v1/messages?receive_id_type=chat_id", {
+                "receive_id": CHAT, "msg_type": "media",
+                "content": json.dumps({"file_key": "file_fixture"}),
+            }),
+        ])
+
+    def test_video_rejects_invalid_input_and_never_reuses_an_upload_key(self):
+        for name in ("../private.mp4", "x/private.mp4", "", "video.mov", "a\n.mp4"):
+            self.assertEqual(
+                self.bot.send_video(CHAT, MP4, duration_seconds=15, file_name=name),
+                Receipt("failed"))
+        for duration in (0, -1, True, 61, "15"):
+            self.assertEqual(
+                self.bot.send_video(CHAT, MP4, duration_seconds=duration),
+                Receipt("failed"))
+        for video in (b"", b"not-mp4", b"\x00\x00\x00\x18ftyp"):
+            self.assertEqual(
+                self.bot.send_video(CHAT, video, duration_seconds=15),
+                Receipt("failed"))
+        self.post.assert_not_called()
+
+        self.post.side_effect = [FILE_UPLOADED, REJECTED]
+        self.assertEqual(
+            self.bot.send_video(CHAT, MP4, duration_seconds=15),
+            Receipt("failed"))
+        self.assertEqual(self.post.call_count, 2)
+
+    def test_video_freshness_is_checked_before_upload_and_before_message(self):
+        fresh = Mock(side_effect=[False, True, False])
+        self.assertEqual(
+            self.bot.send_video(CHAT, MP4, duration_seconds=15, still_fresh=fresh),
+            Receipt("failed"))
+        self.post.assert_not_called()
+        self.post.return_value = FILE_UPLOADED
+        self.assertEqual(
+            self.bot.send_video(CHAT, MP4, duration_seconds=15, still_fresh=fresh),
+            Receipt("failed"))
+        self.post.assert_called_once_with("/open-apis/im/v1/files", {
+            "file_type": "mp4", "file_name": "edge-recording.mp4",
+            "duration": 15, "file": MP4,
+        })
+        self.assertEqual(fresh.call_count, 3)
+
+    def test_sdk_boundary_uses_official_file_upload_for_video(self):
+        try:
+            from lark_oapi.api.im import v1 as im
+            from spiderman.notifications.feishu_sdk import _output
+        except ImportError:
+            self.skipTest("optional Feishu SDK is not installed")
+        uploaded = []
+
+        class FileAPI:
+            def create(self, request):
+                body = request.request_body
+                uploaded.append((body.file_type, body.file_name,
+                                 body.duration, body.file.read()))
+                return SimpleNamespace(
+                    code=0, data=SimpleNamespace(file_key="file_sdk"))
+
+        class MessageAPI:
+            def create(self, request):
+                body = request.request_body
+                self.sent = (body.receive_id, body.msg_type,
+                             json.loads(body.content))
+                return SimpleNamespace(
+                    code=0, data=SimpleNamespace(
+                        message_id="om_sdk", chat_id=CHAT, msg_type="media"))
+
+        message = MessageAPI()
+        client = SimpleNamespace(im=SimpleNamespace(v1=SimpleNamespace(
+            file=FileAPI(), message=message, image=None, message_resource=None)))
+        output = _output(client, im)
+        self.assertEqual(
+            output.send_video(CHAT, MP4, duration_seconds=15),
+            Receipt("accepted", "om_sdk"))
+        self.assertEqual(uploaded, [
+            ("mp4", "edge-recording.mp4", 15, MP4)])
+        self.assertEqual(message.sent, (
+            CHAT, "media", {"file_key": "file_sdk"}))

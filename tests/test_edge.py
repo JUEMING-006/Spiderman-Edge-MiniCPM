@@ -50,6 +50,37 @@ class EdgeTests(unittest.TestCase):
         self.assertIsNone(take(message("撤防", 1070), 1100))
         self.assertEqual(take(message("状态", 1080), 1100), "状态")
 
+    def test_first_status_after_reconnect_ignores_previous_session(self):
+        link = Link("oc_test")
+        self.monitor.menu = link.send
+        self.monitor.online = link.connected
+        link.poll(self.commands, self.monitor, 930)
+        link.output = Mock(disconnects=0, reconnected_at=950)
+        link.output.is_connected.return_value = True
+        link.output.send_card.return_value = Receipt("accepted", "om_fresh")
+        self.assertTrue(link.receive(message("状态", 960)))
+        link.output.disconnects = 1
+        link.output.reconnected_at = 980
+        self.assertTrue(link.receive(message("状态", 1000)))
+        link.poll(self.commands, self.monitor, 1010)
+        self.assertTrue(link.outbox.empty())
+        link.poll(self.commands, self.monitor, 1020)
+        link.deliver_one(*link.outbox.get_nowait())
+        link.output.send_card.assert_called_once()
+        self.assertTrue(link.outbox.empty())
+        self.read.assert_not_called()
+
+    def test_single_outbound_exception_does_not_stop_status_delivery(self):
+        link = Link("oc_test")
+        link.outbox = Mock()
+        link.outbox.get.side_effect = [(0, 1, "first"), (0, 2, "second"), StopIteration]
+        link.deliver_one = Mock(side_effect=[RuntimeError(), None])
+        with self.assertRaises(StopIteration):
+            link.deliver()
+        self.assertEqual(link.last_send, "unknown")
+        self.assertEqual([c.args[2] for c in link.deliver_one.call_args_list],
+                         ["first", "second"])
+
     def menu_link(self, status="accepted"):
         link = Link("oc_test")
         link.output = Mock(disconnects=0, reconnected_at=0)
@@ -292,10 +323,12 @@ class EdgeTests(unittest.TestCase):
                       "web_center.css", "web_center.js", "alert_audio/fire.pcm",
                       "alert_audio/smoke.pcm",
                       "alert_audio/cover.pcm", "alert_audio/person.pcm",
-                      "alert_audio/more.pcm", "manual_warning.pcm"}
+                      "alert_audio/more.pcm", "manual_warning.pcm", "wake_audio.bank",
+                      "pet_bg.jpg"}
             self.assertEqual({n for n in z.namelist() if not n.endswith(".py")}, assets)
             self.assertTrue({"main.py", "lan_probe.py", "web_server.py", "web_auth.py",
                              "telemetry.py", "auto_events.py", "auto_policy.py", "announcer.py",
+                             "startup_panel.py", "pet_panel.py", "ui_preferences.py",
                              "spiderman/notifications/feishu_web.py"} <= set(z.namelist()))
             self.assertEqual(z.read("icon.png"), Path("board/edge/icon.png").read_bytes())
             self.assertEqual(z.read("lan_probe.html"), Path("board/edge/lan_probe.html").read_bytes())

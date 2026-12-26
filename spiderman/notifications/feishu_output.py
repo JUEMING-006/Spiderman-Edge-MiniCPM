@@ -7,7 +7,10 @@ from typing import Literal
 
 
 _UPLOAD = "/open-apis/im/v1/images"
+_FILES = "/open-apis/im/v1/files"
 _SEND = "/open-apis/im/v1/messages?receive_id_type=chat_id"
+_VIDEO_MAX_BYTES = 30 * 1024 * 1024
+_VIDEO_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,71}\.mp4\Z")
 
 
 @dataclass(frozen=True)
@@ -104,3 +107,33 @@ class FeishuOutput:
         if still_fresh is not None and still_fresh() is not True:
             return Receipt("failed")
         return self._send(chat_id, "image", {"image_key": upload["image_key"]})
+
+    def send_video(self, chat_id: str, mp4: bytes, *, duration_seconds: int,
+                   file_name: str = "edge-recording.mp4",
+                   still_fresh: Callable[[], bool] | None = None) -> Receipt:
+        """Upload one validated MP4 and send it as a playable media message.
+
+        The duration is supplied by the already validated recording artifact.
+        This adapter does not inspect codecs or retry an unknown upload result.
+        """
+        if (not _identifier(chat_id) or not isinstance(mp4, bytes)
+                or not 12 <= len(mp4) <= _VIDEO_MAX_BYTES
+                or mp4[4:8] != b"ftyp"
+                or type(duration_seconds) is not int
+                or not 1 <= duration_seconds <= 60
+                or not isinstance(file_name, str)
+                or not _VIDEO_NAME.fullmatch(file_name)):
+            return Receipt("failed")
+        if still_fresh is not None and still_fresh() is not True:
+            return Receipt("failed")
+        upload = self._request(_FILES, {
+            "file_type": "mp4", "file_name": file_name,
+            "duration": duration_seconds, "file": mp4,
+        })
+        if isinstance(upload, Receipt):
+            return upload
+        if not _identifier(upload.get("file_key")):
+            return Receipt("unknown")
+        if still_fresh is not None and still_fresh() is not True:
+            return Receipt("failed")
+        return self._send(chat_id, "media", {"file_key": upload["file_key"]})

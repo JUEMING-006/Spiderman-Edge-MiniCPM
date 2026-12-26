@@ -105,6 +105,44 @@ class EdgeAccessTests(unittest.TestCase):
             other = Access(self.home, dict(self.config, **{key: "another"}))
             self.assertEqual(other.policy, Policy(privacy=True))
 
+    def test_bound_operator_controls_both_live_audio_directions(self):
+        m = self.monitor
+        m.save_policy(Policy(("回图",)))
+        self.assertNotIn("喊话", m.access.policy.allowed)
+        menus = []
+        m.menu = menus.append
+        m.command("开启现场音频", 1000)
+        self.assertNotIn("喊话", m.access.policy.allowed)
+        m.command("开启现场音频", 1001, from_card=True)
+        opened = self.reload().access.policy
+        self.assertEqual(opened.allowed, ("回图", "喊话", "现场回话"))
+        self.assertTrue(opened.enabled("喊话") and opened.enabled("现场回话"))
+        self.assertIn("暂停现场音频", menus[-1].actions)
+        self.assertIn("关闭现场音频", menus[-1].actions)
+        self.assertNotIn("暂停喊话", menus[-1].actions)
+        self.assertNotIn("暂停现场回话", menus[-1].actions)
+        m = self.reload()
+        m.command("暂停现场音频", 1001)
+        paused = self.reload().access.policy
+        self.assertEqual(set(paused.paused), {"喊话", "现场回话"})
+        self.assertFalse(paused.enabled("喊话") or paused.enabled("现场回话"))
+        m = self.reload()
+        m.command("恢复现场音频", 1002, from_card=True)
+        self.assertTrue(self.reload().access.policy.enabled("喊话"))
+        m = self.reload()
+        m.command("关闭现场音频", 1003)
+        closed = self.reload().access.policy
+        self.assertNotIn("喊话", closed.allowed)
+        self.assertNotIn("现场回话", closed.allowed)
+        self.assertEqual(closed.paused, ())
+        with self.assertRaises(PermissionError):
+            Policy(privacy=True).operator_audio(True)
+        with self.assertRaises(PermissionError):
+            Policy(("喊话",), (), False, legacy=True).remote_audio(True)
+        upgraded = Policy(("喊话",), (), False, legacy=True).operator_audio(True)
+        self.assertFalse(upgraded.legacy)
+        self.assertEqual(upgraded.allowed, ("喊话", "现场回话"))
+
     def test_corrupt_or_failed_write_blocks_media(self):
         self.monitor.save_policy(Policy(FEATURES))
         json_data = json.loads(self.access.path.read_text("utf8"))

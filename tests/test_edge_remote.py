@@ -369,6 +369,7 @@ class MediaSessionTests(unittest.TestCase):
         self.assertEqual(self.monitor.status(), "未设防 · 相机关闭")
 
     def test_photo_during_video_keeps_video_and_does_not_reopen_camera(self):
+        self.monitor.session_for = lambda profile: self.camera.cm()
         self.monitor.save_policy(Policy(("回图", "连线"), (), False, True, False))
         self.monitor.command("查看现场", 1000)
         live = self.lives[0]

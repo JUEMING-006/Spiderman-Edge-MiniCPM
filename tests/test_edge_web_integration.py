@@ -152,6 +152,19 @@ class WebMonitorCase(unittest.TestCase):
 
 
 class WebViewLifecycleTests(WebMonitorCase):
+    def test_concurrent_photo_uses_live_session_and_clock_after_capture(self):
+        self.monitor.session_for = lambda profile: self.camera.cm()
+        self.assertTrue(self.start_view())
+        self.monitor.command("拍照", 1200)
+        def capture(cam, source):
+            self.wall = 1350
+            return sample(observed=1300)
+        self.read.side_effect = capture
+        self.step(now=1201)
+        self.photos.assert_called_once()
+        self.assertEqual(self.camera.opens, 1)
+        self.assertEqual(self.monitor.camera_profile.key, "hd")
+
     def test_menu_web_entry_only_after_local_grant_and_android_label(self):
         MenuCls = __import__("board.edge.service", fromlist=["Menu"]).Menu
         captured = []

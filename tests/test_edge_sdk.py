@@ -30,6 +30,9 @@ class EdgeSDKTests(unittest.TestCase):
                         self.assertNotIn("edge-im.zip", bundle.namelist())
                         self.assertIn("lan_probe.py", bundle.namelist())
                         self.assertIn("lan_probe.html", bundle.namelist())
+                        self.assertIn("recording.py", bundle.namelist())
+                        self.assertIn("recording_backend.py", bundle.namelist())
+                        self.assertIn("wake_assistant.py", bundle.namelist())
                     self.assertEqual(warning.called, not full)
 
     @unittest.skipUnless(CACHED.is_file() and find_spec("PIL") and find_spec("lark_oapi"),

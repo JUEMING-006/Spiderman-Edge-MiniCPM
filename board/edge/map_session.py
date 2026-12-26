@@ -9,8 +9,10 @@ import time
 
 MODEL = "MiniCPM-V-4.7-1B"
 FALLBACK_MODEL = "MiniCPM-V-4.7-35B-A3B"
+TEXT_MODEL = "MiniCPM5-1B"
 PRIMARY_TIMEOUT_S = 8
 FALLBACK_TIMEOUT_S = 6
+TEXT_TIMEOUT_S = 6
 
 
 def session_file():
@@ -92,6 +94,22 @@ class MapSession:
         from spiderman.agent.minicpm import MiniCPM
         path, data = self._load()
         model = MiniCPM.from_map(model_id=MODEL, key=data["key"], timeout_s=8)
+        return model.complete_json(system, user)
+
+    def complete_text_json(self, system, user):
+        """One text-only intent completion using the official MAP text model.
+
+        This method deliberately has no retry. An ambiguous network failure
+        may already have been billed. The caller sends only a bounded,
+        transcript-derived intent prompt and never supplies audio or images.
+        """
+        from spiderman.agent.minicpm import MiniCPM
+        _, data = self._load()
+        model = MiniCPM.from_map(
+            model_id=TEXT_MODEL,
+            key=data["key"],
+            timeout_s=TEXT_TIMEOUT_S,
+        )
         return model.complete_json(system, user)
 
     def inspect(self, jpeg, valid):

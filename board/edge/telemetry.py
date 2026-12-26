@@ -36,9 +36,9 @@ def _number(value):
 class Metrics:
     """Bounded per-name aggregates: no unbounded sample lists and no free text."""
 
-    def __init__(self, *, clock=time.monotonic):
+    def __init__(self, *, clock=time.monotonic, started=None):
         self.clock = clock
-        self.started = clock()
+        self.started = clock() if started is None else _number(started)
         self.lock = threading.Lock()
         self.stages = {}
         self.counters = {}

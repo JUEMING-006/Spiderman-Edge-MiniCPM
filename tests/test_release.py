@@ -48,6 +48,7 @@ class ReleaseTests(unittest.TestCase):
         names = (
             "board/edge/lan_demo.html",
             "board/edge/lan_probe.html",
+            "board/edge/lan_recording.js",
             "board/edge/lan_voice.js",
             "board/edge/web_center.css",
             "board/edge/web_center.html",
@@ -130,10 +131,32 @@ class ReleaseTests(unittest.TestCase):
             data = path.read_bytes()
             self.assertEqual(manifest[name], {"bytes": len(data), "sha256": sha256(data).hexdigest()})
 
+    def test_wake_bank_is_pinned_to_one_path_and_content(self):
+        name = "board/edge/wake_audio.bank"
+        data = (ROOT / name).read_bytes()
+        self.check_entry(name, data)
+        with self.assertRaises(ValueError):
+            self.check_entry(name, data[:-1])
+        with self.assertRaises(ValueError):
+            self.check_entry("board/edge/test.bank", data)
+
+    def test_pet_image_is_pinned_to_one_small_jpeg(self):
+        name = "board/edge/pet_bg.jpg"
+        data = (ROOT / name).read_bytes()
+        self.assertLessEqual(len(data), 32 * 1024)
+        self.check_entry(name, data)
+        mutated = bytearray(data)
+        mutated[len(mutated) // 2] ^= 1
+        with self.assertRaisesRegex(ValueError, "pet image"):
+            self.check_entry(name, bytes(mutated))
+        with self.assertRaises(ValueError):
+            self.check_entry("board/edge/other.jpg", data)
+
     def test_release_requires_all_reviewed_resources_once(self):
         text_names = (
             "board/edge/lan_demo.html",
             "board/edge/lan_probe.html",
+            "board/edge/lan_recording.js",
             "board/edge/lan_voice.js",
             "board/edge/web_center.css",
             "board/edge/web_center.html",
@@ -141,17 +164,20 @@ class ReleaseTests(unittest.TestCase):
         )
         audio_names = tuple(path.relative_to(ROOT).as_posix()
                             for path in sorted((ROOT / "board/edge/alert_audio").glob("*.pcm")))
-        audio_names += ("board/edge/manual_warning.pcm",)
+        audio_names += ("board/edge/manual_warning.pcm", "board/edge/wake_audio.bank",
+                        "tools/generate_wake_audio.py")
         brand_names = tuple(path.relative_to(ROOT).as_posix() for path in
                             sorted((ROOT / "assets/branding").glob("*.svg")))
         brand_names += tuple(path.relative_to(ROOT).as_posix() for path in
                              sorted((ROOT / "assets/branding").glob("*.png")))
         brand_names += ("board/edge/icon.png",)
+        pet_names = ("board/edge/pet_bg.jpg",)
         generator = "tools/generate_alert_audio.py"
         source_names = (generator, "board/edge/announcer.py")
         entries = {name: (ROOT / name).read_bytes().replace(b"\r\n", b"\n") if name in source_names
                    else (ROOT / name).read_bytes()
-                    for name in text_names + audio_names + brand_names + (generator, "board/edge/announcer.py")}
+                    for name in text_names + audio_names + brand_names + pet_names
+                    + (generator, "board/edge/announcer.py")}
         for missing in entries:
             with self.subTest(missing=missing), self.assertRaisesRegex(ValueError, "release asset"):
                 with ZipFile(BytesIO(), "w") as archive:

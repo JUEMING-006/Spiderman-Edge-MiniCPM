@@ -47,3 +47,7 @@ The optional standalone installer builds a modified IM-only import archive from 
 ## Local Mandarin alert audio
 
 The four committed PCM clips in `board/edge/alert_audio/` are speech output produced by the local Windows Microsoft Huihui Desktop voice through [the offline generator](tools/generate_alert_audio.py). The script, project licence and dependency notices do not grant rights to the voice output or its distribution. The machine-readable release inventory checks approved bytes and PCM format, not a legal clearance or speech fidelity. Re-confirm the applicable synthesis terms and human-audition regenerated or distributed clips separately from the source-code licence. The source archive ships no speech engine or OS voice pack.
+
+## XiaoXun interface and prompts
+
+The project owner supplied the whale-dragon illustration used for the compressed panel background (`board/edge/pet_bg.jpg`) and approved its inclusion in this snapshot. The 40 short prompts in `board/edge/wake_audio.bank` were synthesized with the board's MeloTTS Chinese model using [the build script](tools/generate_wake_audio.py). The bank contains speech, with no user recordings. Model weights, voice engines and audition files are excluded. Check the applicable asset and model terms separately before reuse.

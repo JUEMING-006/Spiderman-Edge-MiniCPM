@@ -24,6 +24,12 @@ if __package__:
     from .inspection import Inspection, is_inspection
     from .lan_probe import LanProbe
     from .permissions import FEATURES
+    from .recording import RecordingController
+    from .wake_reply import spoken_parts
+    from .wake_assistant import (
+        AssistantEventLedger, AssistantFacts, LocalAssistant, VerifiedAssistant,
+    )
+    from spiderman.agent.voice import MapLanguageBackend
     from .security_console import DeviceCard, SecurityCommand
 else:
     from camera_watch import EdgeWatch
@@ -36,8 +42,15 @@ else:
     from inspection import Inspection, is_inspection
     from lan_probe import LanProbe
     from permissions import FEATURES
+    from recording import RecordingController
+    from wake_reply import spoken_parts
+    from wake_assistant import (
+        AssistantEventLedger, AssistantFacts, LocalAssistant, VerifiedAssistant,
+    )
+    from spiderman.agent.voice import MapLanguageBackend
     from security_console import DeviceCard, SecurityCommand
 from spiderman.notifications.feishu_input import private_audio, private_text
+from spiderman.notifications.feishu_output import Receipt
 from spiderman.notifications.feishu_scope import Scope
 from spiderman.notifications.device_card import (
     DEVICE_VERSION, device_card, private_device_control,
@@ -145,10 +158,26 @@ class Menu:
     confirmation: str = ""
     deadline: float = 0
     patch: bool = False
+    # In-process identity only. Never put the invitation or its key in a callback.
+    view_key: object = None
+    view_phase: str = ""
 
     def card(self, code):
         def plain(text):
             return {"tag": "plain_text", "content": text}
+
+        if self.view_phase in ("active", "ended"):
+            active = self.view_phase == "active"
+            return {
+                "config": {"update_multi": True, "enable_forward": False},
+                "elements": [
+                    {"tag": "div", "text": plain(self.summary)},
+                    {"tag": "action", "actions": [{
+                        "tag": "button", "text": plain("结束" if active else "菜单"),
+                        "value": {"version": self.version, "command": self.actions[0], "code": code},
+                    }]},
+                ],
+            }
 
         labels = {}
         if self.version in ("edge-v2", "edge-v3"):
@@ -394,7 +423,11 @@ class Monitor:
                  menu=None, access=None, lease=None, web=None, online=None, photo_status=None,
                  metrics=None, signer=None, inspection_model=None, auto_model=None,
                  announcer=None, notice=None, wall_clock=None, auto_grants=None,
-                 archive=None, security_console=None, session_for=None, read_for=None):
+                 archive=None, recording_backend=None, recording_upload=None,
+                 recording_chat=None, security_console=None, session_for=None,
+                 read_for=None, wake_runtime=None, wake_access=None,
+                 wake_vision_release=None, wake_vision_restore=None,
+                 language_model=None):
         self.signer = signer
         self.inspection = Inspection(inspection_model) if inspection_model is not None else None
         self.source, self.session, self.read, self.send = source, session, read, send
@@ -403,6 +436,26 @@ class Monitor:
         self.security_console = security_console
         self.auto_grants = auto_grants
         self.archive = archive
+        language_backend = None
+        if (language_model is not None
+                and callable(getattr(language_model, "complete_text_json", None))):
+            language_backend = MapLanguageBackend(language_model.complete_text_json)
+        self.local_assistant = VerifiedAssistant(LocalAssistant(), language_backend)
+        self.assistant_events = AssistantEventLedger()
+        self.wake_runtime = wake_runtime
+        self.wake_access = wake_access
+        self.wake_vision_release = wake_vision_release
+        self.wake_vision_restore = wake_vision_restore
+        self._wake_started = False
+        self._wake_vision_released = False
+        self._wake_resource_fault = False
+        self._wake_failed = ""
+        self._wake_notice = ""
+        self._wake_answer_lock = threading.Lock()
+        self._wake_generation = 0
+        self._assistant_people_available = False
+        self._assistant_hazards_available = False
+        self._assistant_detection_wall_ms = None
         self.auto_policy = auto_grants.policy if auto_grants is not None else AutoPolicy()
         self.auto_events = AutoEvents(self.source, wall_clock=lambda: self.wall_clock() / 1000)
         self.auto_model = auto_model
@@ -437,6 +490,16 @@ class Monitor:
         self.photos = self.video = False
         self.live = None
         self._pending_demo = None
+        self._direct_view_key = None
+        self.recording_chat = recording_chat if isinstance(recording_chat, str) else ""
+        self.recording = (RecordingController(recording_backend, recording_upload)
+                          if recording_backend is not None and callable(recording_upload)
+                          and self.recording_chat else None)
+        self._recording_live = None
+        self._recording_ticket = None
+        self._recording_deadline = None
+        self._recording_worker = None
+        self._recording_result = None
         self.probe = None
         self.request = None
         self.request_id = self.request_epoch = self.request_grant = None
@@ -476,6 +539,289 @@ class Monitor:
         if self.access:
             self.photos = self.access.policy.enabled("回图")
             self.video = self.access.policy.enabled("连线")
+
+    def save_wake_access(self, enabled):
+        """Persist the local-only grant for the resident wake listener."""
+        if type(enabled) is not bool or self.wake_access is None:
+            self.send("当前版本未提供小巡唤醒授权。")
+            return False
+        if enabled and self.wake_runtime is None:
+            self.send("小巡唤醒组件不可用，未保存授权。")
+            return False
+        if not enabled:
+            if not self._stop_wake_for_input():
+                return False
+        if not self.wake_access.save(enabled):
+            self.send("唤醒授权保存失败，请在本机重试。")
+            return False
+        self._wake_failed = ""
+        self._wake_notice = ""
+        if not enabled:
+            self.problem = ""
+        return True
+
+    def ask_local(self):
+        if (not self._wake_started or not self.wake_access
+                or not self.wake_access.enabled or self.wake_access.error
+                or self._wake_input_blocked()):
+            return False
+        return self.wake_runtime.ask()
+
+    def _wake_input_blocked(self):
+        if (not self._web_online() or self.private or self.fault or self._web_view
+                or self.watch is not None or self.owner is not None
+                or self.cam is not None
+                or self._manual_warning_active or self._voice_message_lock.locked()
+                or self.request is not None
+                or self._auto_job is not None
+                or (self.inspection is not None and self.inspection.busy())
+                or self._recording_resources_active()):
+            return True
+        live = self.live
+        if live is not None and not self._live_ended(live):
+            return True
+        if self.announcer is not None:
+            try:
+                state = self.announcer.state
+            except Exception:
+                return True
+            if isinstance(state, dict) and (
+                    state.get("current") is not None
+                    or state.get("pending") is not None):
+                return True
+        return False
+
+    def _release_wake_vision(self):
+        if self._wake_vision_released:
+            return True
+        callback = self.wake_vision_release
+        if callback is None:
+            return True
+        try:
+            callback()
+        except Exception:
+            return False
+        self._wake_vision_released = True
+        return True
+
+    def _mark_wake_resource_fault(self, problem):
+        self._wake_resource_fault = True
+        self.fault = True
+        self.problem = problem
+
+    def _clear_wake_resource_fault(self):
+        if not self._wake_resource_fault:
+            return
+        wake_problems = {
+            "小巡识别后视觉检测恢复失败，请到现场检查",
+            "小巡唤醒未能释放麦克风，请到现场检查",
+            "小巡语音资源未能释放，请到现场检查",
+        }
+        if self.fault and self.problem in wake_problems:
+            self.fault = False
+            self.problem = ""
+        self._wake_resource_fault = False
+
+    def _restore_wake_vision(self):
+        if not self._wake_vision_released:
+            self._clear_wake_resource_fault()
+            return True
+        callback = self.wake_vision_restore
+        if callback is None:
+            self._wake_vision_released = False
+            self._clear_wake_resource_fault()
+            return True
+        try:
+            callback()
+        except Exception:
+            self._mark_wake_resource_fault(
+                "小巡识别后视觉检测恢复失败，请到现场检查"
+            )
+            self.send(self.problem + "。")
+            return False
+        self._wake_vision_released = False
+        self._clear_wake_resource_fault()
+        return True
+
+    def _drain_wake(self):
+        try:
+            return self.wake_runtime.drain()
+        except Exception:
+            return ()
+
+    def _stop_wake_for_input(self):
+        """Release speech and restore vision before another consumer starts."""
+        self._wake_generation += 1
+        runtime = self.wake_runtime
+        if runtime is None or not self._wake_started:
+            return self._restore_wake_vision()
+        try:
+            released = bool(runtime.stop())
+        except Exception:
+            released = False
+        if released:
+            self._wake_started = False
+            self._drain_wake()
+            return self._restore_wake_vision()
+        self._wake_started = True
+        self._mark_wake_resource_fault(
+            "小巡唤醒未能释放麦克风，请到现场检查"
+        )
+        if self._wake_notice != self.problem:
+            self._wake_notice = self.problem
+            self.send(self.problem + "。")
+        return False
+
+    def _sync_wake(self, now):
+        runtime = self.wake_runtime
+        policy = self.wake_access
+        if runtime is None or policy is None:
+            return
+        enabled = bool(policy.enabled and not policy.error)
+        if not enabled or self._wake_input_blocked():
+            if self._wake_started or self._wake_vision_released:
+                self._stop_wake_for_input()
+            else:
+                # Never replay wake events queued before a disconnect.
+                self._drain_wake()
+            return
+        if not self._wake_failed and not self._wake_started:
+            try:
+                self._wake_started = bool(runtime.start())
+            except Exception:
+                self._wake_started = False
+                self._wake_failed = "speech_start_failed"
+                self.problem = "小巡唤醒启动失败，请检查板端语音组件"
+                self.send(self.problem + "。")
+        for kind, value in self._drain_wake():
+            if kind == "woke":
+                if not self._release_wake_vision():
+                    cancel = getattr(runtime, "cancel_utterance", None)
+                    if callable(cancel):
+                        cancel()
+                    self.send("小巡：视觉检测暂未释放，请稍后再试。")
+                    continue
+                begin = getattr(runtime, "begin_utterance", None)
+                try:
+                    allowed = True if begin is None else bool(begin())
+                except Exception:
+                    allowed = False
+                if not allowed:
+                    cancel = getattr(runtime, "cancel_utterance", None)
+                    if callable(cancel):
+                        cancel()
+                    self._restore_wake_vision()
+                    self.send("小巡：语音识别资源暂不可用。")
+                    continue
+                self.send("小巡：我在，请说。")
+            elif kind == "transcript" and isinstance(value, str) and value.strip():
+                if self._restore_wake_vision() and not self._schedule_wake_answer(value):
+                    give = getattr(runtime, "give_reply", None)
+                    if callable(give):
+                        give(("unavailable",))
+            elif kind == "playback_failed":
+                self.send("小巡：现场播音失败，请查看文字回复。")
+            elif kind == "timeout":
+                self._restore_wake_vision()
+                self.send("小巡：没有听清，先回到等待唤醒。")
+            elif kind == "failed":
+                code = value if isinstance(value, str) and value else "speech_unavailable"
+                self._wake_failed = code[:40]
+                try:
+                    released = bool(runtime.stop())
+                except Exception:
+                    released = False
+                if released:
+                    self._wake_started = False
+                    self.problem = {
+                        "mic_init_failed": "小巡 · 麦克风启动失败",
+                        "kws_config_failed": "小巡 · 关键词加载失败",
+                        "sensevoice_timeout": "小巡 · 短句识别启动超时",
+                        "sensevoice_run_failed": "小巡 · 短句识别失败",
+                    }.get(code, "小巡唤醒暂不可用，请检查板端语音模型")
+                    self._restore_wake_vision()
+                else:
+                    # The runtime still owns the microphone, NPU or AI ISP.
+                    # Keep every conflicting consumer blocked until an explicit
+                    # stop() can prove that release succeeded.
+                    self._wake_started = True
+                    self._mark_wake_resource_fault(
+                        "小巡语音资源未能释放，请到现场检查"
+                    )
+                self.send(self.problem + "。")
+
+    def _schedule_wake_answer(self, text):
+        """Answer away from the camera loop; MAP failures must not stall frames."""
+        generation = self._wake_generation
+
+        def current():
+            return (generation == self._wake_generation and self.wake_access
+                    and self.wake_access.enabled and not self.wake_access.error
+                    and not self.private and not self.fault and self._web_online())
+
+        if not self._wake_answer_lock.acquire(False):
+            self.send("小巡：上一问仍在处理，请稍候。")
+            return False
+        try:
+            facts = self.assistant_facts()
+        except Exception:
+            self._wake_answer_lock.release()
+            self.send("小巡：本地状态暂时不可用，未执行任何操作。")
+            return False
+
+        def answer():
+            value = "小巡：本地状态暂时不可用，未执行任何操作。"
+            parts = ("unavailable",)
+            give = getattr(self.wake_runtime, "give_reply", None)
+            try:
+                if not current():
+                    return
+                if callable(give) and isinstance(self.local_assistant, VerifiedAssistant):
+                    intent, value = self.local_assistant.resolve(text, facts)
+                    parts = spoken_parts(intent, facts)
+                else:
+                    value = self.local_assistant.answer(text, facts)
+            except Exception:
+                pass
+            finally:
+                self._wake_answer_lock.release()
+            if current():
+                if callable(give):
+                    give(parts)
+                self.send(value)
+
+        try:
+            threading.Thread(
+                target=answer,
+                name="edge-wake-answer",
+                daemon=True,
+            ).start()
+        except Exception:
+            self._wake_answer_lock.release()
+            self.send("小巡：回答任务启动失败，未执行任何操作。")
+            return False
+        return True
+
+    def wake_view(self):
+        if self.wake_access is None:
+            return {"enabled": False, "state": "unavailable", "code": "not_installed"}
+        state = "disabled"
+        code = "disabled"
+        if self.wake_access.error:
+            state, code = "error", "policy_invalid"
+        elif self.wake_access.enabled and self._wake_failed:
+            state, code = "error", self._wake_failed
+        elif self.wake_access.enabled and self._wake_started:
+            try:
+                view = self.wake_runtime.view()
+            except Exception:
+                view = {}
+            state = view.get("state", "running")
+            code = view.get("code", "running")
+        elif self.wake_access.enabled:
+            state, code = "paused", "resource_busy"
+        return {"enabled": bool(self.wake_access.enabled),
+                "state": state, "code": code}
 
     @property
     def private(self):
@@ -548,6 +894,11 @@ class Monitor:
                     return True
             except Exception:
                 pass
+        # LanDemo.deadline limits only the unclaimed invitation. A claimed
+        # heartbeat view has no wall-clock expiry and is stopped by close,
+        # loss of heartbeat or permission revocation.
+        if isinstance(live, LanDemo):
+            return False
         grant = getattr(live, "grant", None)
         deadline = getattr(grant, "deadline", None)
         if isinstance(deadline, (int, float)) and time.monotonic() >= deadline:
@@ -556,6 +907,8 @@ class Monitor:
 
     @staticmethod
     def _live_remaining(live):
+        if isinstance(live, LanDemo):
+            return None
         deadline = getattr(getattr(live, "grant", None), "deadline", None)
         if isinstance(deadline, (int, float)):
             return max(0, int(deadline - time.monotonic()))
@@ -770,6 +1123,12 @@ class Monitor:
                 except Exception:
                     pass
                 return
+            if not self._stop_wake_for_input():
+                try:
+                    self.web.deny_view(view_id, "unavailable")
+                except Exception:
+                    pass
+                return
             if self.watch is None:
                 try:
                     self._open_camera(LIVE_HD)
@@ -883,6 +1242,9 @@ class Monitor:
             return False
 
     def _open_camera(self, profile=WATCH):
+        if ((self._wake_started or self._wake_vision_released)
+                and not self._stop_wake_for_input()):
+            raise OSError("wake release failed")
         if self.owner is not None and self.cam is not None:
             if self.session_for is None or self.camera_profile == profile:
                 return self.cam
@@ -909,8 +1271,6 @@ class Monitor:
         return self.read(self.cam, self.source)
 
     def _live_profile(self):
-        if self.watch is not None:
-            return WATCH
         if isinstance(self.live, LanDemo):
             return live_profile(getattr(self.live, "quality", "hd"))
         return LEGACY
@@ -1334,6 +1694,8 @@ class Monitor:
         if (self.announcer is None or not self.auto_policy.voice_enabled
                 or not self._web_online()):
             return False
+        if not self._stop_wake_for_input():
+            return False
         try:
             return bool(self.announcer.announce(event_id, kind))
         except Exception:
@@ -1706,15 +2068,21 @@ class Monitor:
             self._history_detail_card(record_id, patch=True)
 
     def _clear_history(self):
+        try:
+            self.assistant_events.clear()
+        except Exception:
+            self.send("清空本次事件记录失败，请稍后重试。")
+            return
         if self.archive is None:
-            self.send("本地留证未启用。")
+            self.send("已清空本次事件记录；本地留证未启用。")
             return
         try:
             removed = self.archive.clear_history()
         except Exception:
-            self.send("清空本地留证失败，请稍后重试。")
+            self.send("本次事件记录已清空，但清空本地留证失败，请稍后重试。")
             return
-        self.send(f"已清空本地留证，删除 {int(removed or 0)} 条记录；不改变留图或自动外发授权。")
+        self.send(f"已清空本地留证和本次事件记录，删除 {int(removed or 0)} 条留证；"
+                  "不改变留图或自动外发授权。")
 
     def _advance_auto_events(self, sample, now, boxes):
         watch = self.watch
@@ -1993,6 +2361,232 @@ class Monitor:
         return (self.live is not None and self._live_purpose(self.live) == "video"
                 and self._live_claimed(self.live))
 
+    # ----- operator-started recording ---------------------------------------
+
+    def _recording_allowed(self, live=None):
+        live = self.live if live is None else live
+        if self.recording is None or not self.recording_chat:
+            return False
+        if (self.private or self.fault or not self._web_online()
+                or self.watch is not None or self.request is not None
+                or self._web_view or self._auto_job is not None
+                or (self.inspection is not None and self.inspection.busy())
+                or not isinstance(live, LanDemo) or self.live is not live
+                or not live.active() or not self._live_claimed(live)):
+            return False
+        if not self.access or self.access.error or not self.access.policy.web_enabled:
+            return False
+        return all(self._effective(name) for name in ("回图", "连线", "现场回话"))
+
+    def _recording_reason(self, live=None):
+        if self.recording is None:
+            return "此版本未启用带声录像。"
+        if self.private:
+            return "隐私模式已禁止录像。"
+        if self.fault:
+            return "设备异常，暂不能录像。"
+        if not self._web_online():
+            return "飞书连接中断，暂不能录像。"
+        if self.watch is not None:
+            return "请先撤防，再开始带声录像。"
+        if self.request is not None or self._web_view or self._auto_job is not None:
+            return "已有取景或分析任务，请稍后再录像。"
+        if not isinstance(live if live is not None else self.live, LanDemo):
+            return "请先进入飞书内「看现场」页面。"
+        if not self.access or self.access.error or not self.access.policy.web_enabled:
+            return "网页入口未授权或已暂停。"
+        if not all(self._effective(name) for name in ("回图", "连线", "现场回话")):
+            return "需在权限设置允许回图、连线、现场回话。"
+        if not (live if live is not None else self.live).active():
+            return "现场页面已断开。"
+        return ""
+
+    def _recording_status(self, now, live=None, *, message=""):
+        view = (self.recording.view() if self.recording is not None
+                else {"state": "idle", "code": "unavailable", "warning": "",
+                      "duration_ms": 0})
+        state = view.get("state", "idle")
+        code = view.get("code", state)
+        warning = view.get("warning", "")
+        if state in ("complete", "failed", "cancelled", "unknown") \
+                and warning == "cleanup_failed" and self.recording is not None:
+            self.recording.cleanup_pending()
+            view = self.recording.view()
+            state, code, warning = view.get("state", state), view.get("code", code), view.get("warning", "")
+        active = bool(state in ("recording", "ready", "uploading")
+                      or (self._recording_worker is not None
+                          and self._recording_worker.is_alive()))
+        remaining = 0
+        if state == "recording" and type(self._recording_deadline) is int:
+            remaining = max(0, min(60000, self._recording_deadline - int(now)))
+        allowed = self._recording_allowed(live)
+        available = bool(allowed and not active and state != "release_required"
+                         and warning != "cleanup_failed")
+        if not message:
+            if warning == "cleanup_failed":
+                message = "临时文件清理失败，当前不能开始新录像。"
+            elif state == "release_required":
+                message = "录像设备尚未释放，请结束查看并检查设备。"
+            elif allowed and not active:
+                message = ""
+            else:
+                message = self._recording_reason(live)
+        return {
+            "available": available,
+            "active": active,
+            "state": state,
+            "code": code,
+            "warning": warning,
+            "durationMs": view.get("duration_ms", 0) if type(view.get("duration_ms", 0)) is int else 0,
+            "remainingMs": remaining,
+            "message": message,
+        }
+
+    def _sync_recording_status(self, live=None, now=None):
+        live = self.live if live is None else live
+        if not isinstance(live, LanDemo):
+            return
+        now = int(time.monotonic_ns() // 1_000_000) if now is None else int(now)
+        try:
+            live.set_recording(self._recording_status(now, live))
+        except Exception:
+            pass
+
+    def _recording_permitted(self, live, grant):
+        return bool(grant == self.policy_version and self._recording_allowed(live))
+
+    def _recording_resources_active(self):
+        if self.recording is None:
+            return False
+        state = self.recording.view().get("state")
+        return bool(state in ("recording", "ready", "uploading", "release_required")
+                    or (self._recording_worker is not None
+                        and self._recording_worker.is_alive()))
+
+    def _start_recording(self, live, duration_ms, now):
+        if self._recording_resources_active() or not self._recording_allowed(live):
+            self._sync_recording_status(live, now)
+            return False
+        if not self._stop_wake_for_input():
+            self._sync_recording_status(live, now)
+            return False
+        live.set_recording({
+            "available": False, "active": True, "state": "starting",
+            "code": "starting", "durationMs": duration_ms,
+            "remainingMs": duration_ms, "message": "正在独占摄像头和麦克风。",
+        })
+        if self.announcer is not None:
+            try:
+                self.announcer.stop("recording")
+                self._wait_announcer()
+            except Exception:
+                pass
+        try:
+            live.stop_audio()
+        except Exception:
+            pass
+        if self.owner is not None and not self._close_camera():
+            self._sync_recording_status(live, now)
+            return False
+        # LanDemo remains alive as the control channel, so the ordinary idle
+        # release would keep the service lease. The recording backend owns
+        # the same project busy marker for exactly this task.
+        if self.lease_owner is not None and not self._release_lease_force():
+            self._sync_recording_status(live, now)
+            return False
+        grant = self.policy_version
+        result = self.recording.start(
+            owner="bound-private-viewer", chat_id=self.recording_chat,
+            duration_ms=duration_ms,
+            permitted=lambda: self._recording_permitted(live, grant),
+            now_ms=int(now))
+        if result.ok:
+            self._recording_live = live
+            self._recording_ticket = result.ticket
+            self._recording_deadline = int(now) + int(duration_ms)
+            self._recording_worker = None
+            self._recording_result = None
+        self._sync_recording_status(live, now)
+        return bool(result.ok)
+
+    def _finish_recording(self, live, action, now, reason="authorization_changed"):
+        worker = self._recording_worker
+        if worker is not None and worker.is_alive():
+            return
+        ticket = self._recording_ticket
+        if not isinstance(ticket, str):
+            return
+        controller = self.recording
+
+        def run():
+            result = None
+            try:
+                if action == "cancel":
+                    result = controller.cancel(ticket, reason, now_ms=int(now))
+                elif action == "stop":
+                    result = controller.stop(ticket, now_ms=int(now))
+                else:
+                    result = controller.advance(int(now))
+                if getattr(result, "state", None) == "ready":
+                    result = controller.deliver(ticket)
+            except Exception:
+                try:
+                    controller.close()
+                except Exception:
+                    pass
+            self._recording_result = (live, result)
+
+        thread = threading.Thread(target=run, name="edge-recording-finish", daemon=True)
+        self._recording_worker = thread
+        thread.start()
+
+    def _drain_lan_recording(self, now):
+        live = self.live
+        if not isinstance(live, LanDemo):
+            return
+        self._sync_recording_status(live, now)
+        request = live.take_recording_request()
+        if not isinstance(request, dict):
+            return
+        action = request.get("action")
+        if action == "start" and not self._recording_resources_active():
+            duration = request.get("duration_ms")
+            if duration in (15000, 30000, 60000):
+                self._start_recording(live, duration, now)
+        elif action in ("stop", "cancel") and self._recording_resources_active():
+            worker = self._recording_worker
+            if worker is None or not worker.is_alive():
+                self._finish_recording(
+                    live, action, now,
+                    "cancelled" if action == "cancel" else "authorization_changed")
+
+    def _step_recording(self, now):
+        worker = self._recording_worker
+        if worker is not None and not worker.is_alive():
+            result_live = self._recording_live or self.live
+            self._recording_worker = None
+            self._recording_result = None
+            self._recording_ticket = None
+            self._recording_live = None
+            self._recording_deadline = None
+            self._sync_recording_status(result_live, now)
+            return
+        if worker is not None and worker.is_alive():
+            self._sync_recording_status(self._recording_live or self.live, now)
+            return
+        if self.recording is None:
+            return
+        state = self.recording.view().get("state")
+        live = self._recording_live or self.live
+        if state == "recording":
+            grant = self.policy_version
+            permitted = self._recording_permitted(live, grant)
+            if not permitted:
+                self._finish_recording(live, "cancel", now)
+            elif type(self._recording_deadline) is int and int(now) >= self._recording_deadline:
+                self._finish_recording(live, "advance", self._recording_deadline)
+        self._sync_recording_status(live, now)
+
     def local_privacy(self):
         if not self.access:
             return
@@ -2005,9 +2599,18 @@ class Monitor:
             return
         policy = self.access.policy
         actions = []
+        unified_audio = ("喊话" in policy.allowed and "现场回话" in policy.allowed)
         if not self.private:
             for name in policy.allowed:
+                if unified_audio and name in ("喊话", "现场回话"):
+                    continue
                 actions.append(("暂停" if policy.enabled(name) else "恢复") + name)
+            if unified_audio:
+                paused = "喊话" in policy.paused or "现场回话" in policy.paused
+                actions.append("恢复现场音频" if paused else "暂停现场音频")
+                actions.append("关闭现场音频")
+            else:
+                actions.append("开启现场音频")
             if policy.standby:
                 actions.append("暂停待机" if not policy.standby_paused else "恢复待机")
             if policy.web:
@@ -2027,7 +2630,8 @@ class Monitor:
         if self.private:
             summary += "\n请在设备上解除隐私模式。"
         else:
-            summary += "\n首次授权在设备上设置，暂停和恢复会保存。"
+            summary += "\n现场音频由已绑定的飞书操作者管理；关闭后同时停止两个方向。"
+            summary += "\n其他首次授权仍在设备上设置，暂停和恢复会保存。"
             if not policy.standby:
                 summary += "\n待机和等待校准期间使用，需在设备上允许「待机使用」。"
             if policy.legacy and "喊话" in policy.allowed:
@@ -2098,10 +2702,22 @@ class Monitor:
             else:
                 self._release_lease_if_idle()
             self.video_epoch += 1
+            if self._direct_view_key is not None:
+                self._show_direct_phase("ended")
+                self._direct_view_key = None
+
+    def _show_direct_phase(self, phase):
+        if self.menu and self._direct_view_key is not None:
+            active = phase == "active"
+            self.menu(Menu("正在查看现场" if active else "现场连接已结束",
+                           ("结束查看",) if active else ("状态",),
+                           self.menu_epoch, "edge-v3", patch=True,
+                           view_key=self._direct_view_key, view_phase=phase))
 
     def _stop_pending_demo(self):
         pending, self._pending_demo = self._pending_demo, None
         if pending is not None:
+            self._direct_view_key = None
             try:
                 pending.stop()
             except Exception:
@@ -2128,6 +2744,16 @@ class Monitor:
         self.send(self.probe)
 
     def close(self, *, web_reason="ended"):
+        self._stop_wake_for_input()
+        if self.recording is not None:
+            try:
+                # Stops both hardware workers and deletes a partial/unsent file.
+                # This also invalidates an in-flight upload's pre-send check.
+                self.recording.close()
+            except Exception:
+                self.fault = True
+                self.problem = "录像释放异常，请到现场检查"
+            self._recording_deadline = None
         if self.inspection:
             self.inspection.cancel()
         self._cancel_auto_job()
@@ -2373,7 +2999,8 @@ class Monitor:
             elif self._web_allowed() and getattr(self.web, "url", None):
                 links = (("看现场", self.web.url),)
         self.menu(Menu(self._summary(notice), tuple(actions), self.menu_epoch,
-                       "edge-v3", links=links, patch=patch))
+                       "edge-v3", links=links, patch=patch,
+                       view_key=self._direct_view_key if direct_demo is not None else None))
 
     # ----- photo capture -----------------------------------------------------
 
@@ -2524,13 +3151,17 @@ class Monitor:
         if not self.access or not self._video_allowed() or not self.access.policy.web_enabled:
             self.send("请在设备「授权设置」允许连线、待机使用和网页入口，并确认这三项未暂停。")
             return
-        if voice and (not self.signer or not self._voice_allowed("喊话")):
-            self.send("网页喊话还需在设备上授权「喊话」。无需开启现场回话。")
+        speak = bool(voice and self._voice_allowed("喊话"))
+        listen = bool(voice and self._voice_allowed("现场回话"))
+        if voice and (not self.signer or not (speak or listen)):
+            self.send("请先在飞书「权限设置」开启现场音频。")
+            return
+        if not self._stop_wake_for_input():
             return
         try:
             live = LanDemo(self.signer if voice else None,
                            alarm=bool(self._voice_allowed("喊话")),
-                           volume=self._audio_volume(),
+                           volume=self._audio_volume(), speak=speak, listen=listen,
                            watching=self.watch is not None)
             self.live = live
             live.thread.start()
@@ -2563,9 +3194,12 @@ class Monitor:
             self._stop_pending_demo()
         live = None
         try:
-            live = LanDemo(self.signer if self._voice_allowed("喊话") else None,
+            audio = self._voice_allowed("喊话") or self._voice_allowed("现场回话")
+            live = LanDemo(self.signer if audio else None,
                            alarm=bool(self._voice_allowed("喊话")),
                            volume=self._audio_volume(),
+                           speak=bool(audio and self._voice_allowed("喊话")),
+                           listen=bool(audio and self._voice_allowed("现场回话")),
                            watching=self.watch is not None)
             live.thread.start()
         except Exception:
@@ -2576,6 +3210,7 @@ class Monitor:
                     pass
             return None
         self._pending_demo = live
+        self._direct_view_key = object()
         return live
 
     def _promote_pending_demo(self):
@@ -2584,6 +3219,8 @@ class Monitor:
             return
         claimed = getattr(pending, "viewer", None) is not None
         if not pending.available() or (not claimed and getattr(pending, "used", False)):
+            if claimed or getattr(pending, "used", False):
+                self._show_direct_phase("ended")
             self._stop_pending_demo()
             return
         if not claimed:
@@ -2601,6 +3238,7 @@ class Monitor:
         pending.set_watching(self.watch is not None)
         self.live = pending
         self.video_epoch += 1
+        self._show_direct_phase("active")
 
     def _start_live(self, purpose):
         if self.fault:
@@ -2617,6 +3255,8 @@ class Monitor:
             return
         if self.live is not None:
             self._cleanup_live(notify=False)
+        if not self._stop_wake_for_input():
+            return
         if self.live_factory is None:
             self.send("当前版本未启用现场音视频。")
             return
@@ -2681,8 +3321,9 @@ class Monitor:
         if self.live is None:
             return
         purpose = self._live_purpose(self.live)
+        direct = self._direct_view_key is not None and self._pending_demo is None
         self.disconnect_view()
-        if notify and self.menu:
+        if notify and self.menu and not direct:
             self.show_status("现场连接已结束。\n" if purpose == "video" else "通话已结束。\n")
 
     def _auto_audio_busy(self):
@@ -2732,6 +3373,8 @@ class Monitor:
         if (self.private or self.fault or self.live is not None
                 or self._auto_job is not None or not self._voice_allowed("喊话")):
             return "denied"
+        if not self._stop_wake_for_input():
+            return "failed"
         audio = getattr(self.announcer, "audio", None) if self.announcer is not None else None
         if not callable(getattr(audio, "write", None)):
             return "unsupported"
@@ -2882,7 +3525,75 @@ class Monitor:
                             "更多", "收起", "状态", "菜单", "帮助", "刷新状态", "异常", "最近异常",
                             "网页测试", "结束测试", "打开网页", "网页入口", "设备安全"}
                 or text in HISTORY_COMMANDS or text in CLEAR_HISTORY_COMMANDS
-                or text.startswith("留证详情") or text.startswith("查看留证 "))
+                or text.startswith("留证详情") or text.startswith("查看留证 ")
+                or text.startswith("小巡"))
+
+    def assistant_facts(self):
+        """Build a read-only snapshot for XiaoXun without opening any hardware."""
+        now_ms = int(self.wall_clock())
+        records = ()
+        archive_available = False
+        if self.archive is not None:
+            archive_available = bool(getattr(self.archive, "available", False))
+            if archive_available:
+                try:
+                    records = tuple(self.archive.list_records())
+                except Exception:
+                    archive_available = False
+        events = ()
+        events_available = False
+        try:
+            events = tuple(self.assistant_events.snapshot())
+            events_available = True
+        except Exception:
+            pass
+        active = []
+        gates = getattr(self.watch, "gates", {}) if self.watch is not None else {}
+        if isinstance(gates, dict):
+            for kind in ("fire", "smoke"):
+                gate = gates.get(kind)
+                if getattr(gate, "active", False) and kind not in active:
+                    active.append(kind)
+        inspection = None
+        last = getattr(self.inspection, "last", None) if self.inspection else None
+        if last is not None:
+            inspection = {
+                "observed_ms": getattr(last, "observed", None),
+                "finding": getattr(last, "finding", ""),
+                "brightness": getattr(last, "light", None),
+            }
+        detected_at = getattr(self, "_assistant_detection_wall_ms", None)
+        detection_fresh = (
+            type(detected_at) is int
+            and 0 <= now_ms - detected_at <= 5000)
+        people_available = (
+            not self.private and not self.fault and self.watch is not None
+            and type(self.count) is int and self.detectors is not None
+            and getattr(self.detectors, "people", None) is not None
+            and getattr(self, "_assistant_people_available", False)
+            and detection_fresh)
+        hazards_available = bool(
+            not self.private and not self.fault and self.watch is not None
+            and self.detectors is not None
+            and getattr(self.detectors, "world", None) is not None
+            and getattr(self, "_assistant_hazards_available", False)
+            and detection_fresh)
+        return AssistantFacts(
+            now_ms=now_ms, status_text=self.status(),
+            people_available=people_available,
+            people_count=self.count if people_available else None,
+            hazards_available=hazards_available,
+            active_hazards=tuple(dict.fromkeys(active)),
+            archive_available=archive_available,
+            events_available=events_available, records=records, events=events,
+            inspection=inspection,
+        )
+
+    def answer_local_question(self, text):
+        """Answer a recognized or typed XiaoXun query without changing state."""
+        answer = self.local_assistant.answer(text, self.assistant_facts())
+        self.send(answer)
+        return answer
 
     def agent_context(self):
         return {"status": self.status(), "volume": self._audio_volume(),
@@ -2953,6 +3664,9 @@ class Monitor:
             else:
                 self.security_console.open()
             return
+        if isinstance(text, str) and text.startswith("小巡"):
+            self.answer_local_question(text)
+            return
         if (text in HISTORY_COMMANDS or text.startswith("留证详情")
                 or text.startswith("查看留证 ")):
             self._show_history(text)
@@ -3005,6 +3719,24 @@ class Monitor:
         if text in ("现场演示", "网页喊话"):
             self._start_demo(text == "网页喊话")
             return
+        if text in ("开启现场音频", "关闭现场音频", "暂停现场音频", "恢复现场音频"):
+            if text in ("开启现场音频", "恢复现场音频") and not self._card_origin:
+                self.permissions()
+                return
+            if self.access:
+                try:
+                    if text == "开启现场音频":
+                        policy = self.access.policy.operator_audio(True)
+                    elif text == "关闭现场音频":
+                        policy = self.access.policy.operator_audio(False)
+                    else:
+                        policy = self.access.policy.remote_audio(text.startswith("暂停"))
+                    self.save_policy(policy)
+                except PermissionError:
+                    self.send("当前处于现场隐私模式，不能远程开启音频。")
+                    return
+            self.permissions()
+            return
         if text in ACCESS_BUTTONS:
             if self.access:
                 name = text[2:]
@@ -3039,8 +3771,10 @@ class Monitor:
                 self._end_web_view("ended", from_server=True)
                 self._after_stop("网页查看已结束。")
             elif self.live is not None and self._live_purpose(self.live) == "video":
+                direct = self._direct_view_key is not None and self._pending_demo is None
                 self.disconnect_view()
-                self._after_stop("现场查看已结束。")
+                if not direct:
+                    self._after_stop("现场查看已结束。")
             elif self.live is not None:
                 self.send("当前是语音会话，请发送「结束通话」或「全部停止」。")
             else:
@@ -3074,7 +3808,8 @@ class Monitor:
             elif kind == "link":
                 self.show_status()
             elif kind == "web":
-                self._start_demo(voice=bool(self._voice_allowed("喊话")))
+                self._start_demo(voice=bool(self._voice_allowed("喊话")
+                                            or self._voice_allowed("现场回话")))
             elif kind == "android":
                 self._start_live("video")
             else:
@@ -3115,17 +3850,15 @@ class Monitor:
             self.send("请先结束当前通话，再开启值守。")
             return
         self.request = self.request_id = None
-        reused = self.owner is not None and self.cam is not None
-        if not reused:
-            try:
-                self._open_camera(WATCH)
-            except Exception as exc:
-                self.close()
-                self.problem = ("相机有占用标记，请现场核查" if isinstance(exc, FileExistsError)
-                                else "相机启动失败，请检查设备")
-                self.send("相机启动失败，未设防。请现场检查占用标记，勿重复设防。"
-                          if isinstance(exc, FileExistsError) else self.status())
-                return
+        try:
+            self._open_camera(WATCH)
+        except Exception as exc:
+            self.close()
+            self.problem = ("相机有占用标记，请现场核查" if isinstance(exc, FileExistsError)
+                            else "相机启动失败，请检查设备")
+            self.send("相机启动失败，未设防。请现场检查占用标记，勿重复设防。"
+                      if isinstance(exc, FileExistsError) else self.status())
+            return
         self.watch = EdgeWatch(self.source, self.cam)
         self._auto_codes.clear()
         self._auto_people = None
@@ -3224,9 +3957,14 @@ class Monitor:
             except Exception:
                 pass
         self._poll_web(now)
+        self._sync_wake(now)
         try:
             self._sync_auto_voice()
             self._step_voice_repeats(now)
+            self._drain_lan_recording(now)
+            if self._recording_resources_active():
+                self._step_recording(now)
+                return
             if self.fault:
                 return
             if self.private:
@@ -3248,7 +3986,7 @@ class Monitor:
                 self._step_standby_video(clock)
                 return
             if self._web_view:
-                self._step_web_video(now)
+                self._step_web_video(clock)
                 return
             if purpose in ("speak", "talk") or self.request is not None:
                 if self.request is not None:
@@ -3662,10 +4400,19 @@ class Monitor:
             self.problem = "取景中断，请检查设备"
             self.send("取景中断，已撤防。请检查设备。")
             return
+        detection_wall_ms = int(self.wall_clock())
         self.count = (len(boxes) if self.detectors and self.detectors.people is not None
                       and getattr(sample, "people_available", True)
                       and "遮挡" not in self.watch.status
                       and (boxes or not getattr(sample, "person_candidate", False)) else None)
+        self._assistant_people_available = self.count is not None
+        self._assistant_hazards_available = (
+            self.detectors is not None
+            and getattr(self.detectors, "world", None) is not None
+            and getattr(sample, "hazards_available", True) is True)
+        self._assistant_detection_wall_ms = detection_wall_ms
+        if events:
+            self.assistant_events.record(events, detection_wall_ms)
         scores = getattr(self.detectors, "last", None) if self.detectors else None
         self._auto_scores = dict(scores) if isinstance(scores, dict) else {}
         if hasattr(sample, "warm_fraction"):
@@ -3764,6 +4511,8 @@ class Monitor:
             return
         if self.fault:
             return
+        # A concurrent photo uses the next live frame. Reopening the sensor
+        # twice can interrupt the stream and exceed the Android frame limit.
         profile = self._live_profile()
         try:
             self._open_camera(profile)
@@ -3796,7 +4545,7 @@ class Monitor:
             elif now - self.request > PHOTO_BUDGET_MS:
                 self._cancel_photo("拍照超时，未发送图片。")
 
-    def _step_web_video(self, now):
+    def _step_web_video(self, clock):
         if not self._web_view_running():
             self._end_web_view("ended", from_server=True)
             return
@@ -3829,6 +4578,7 @@ class Monitor:
         except Exception:
             pass
         if self.request is not None:
+            now = clock()
             observed = getattr(getattr(sample, "frame", None), "observed_at_ms", 0)
             if observed > self.request:
                 self._resolve_photo(sample, now, getattr(sample, "boxes", ()), armed=False, temporary=False)
@@ -3853,6 +4603,7 @@ class Link:
         self.last_send = ""
         self.phase = "正在加载飞书组件"
         self.reason = "loading"
+        self._offline_cleaned = False
         self.started = time.monotonic()
         self.sdk_ms = self.online_ms = None
         self.sent_menu = None
@@ -3862,6 +4613,7 @@ class Link:
         self.event_cards = {}
         self._audio_lock = threading.Lock()
         self._audio_busy = False
+        self._video_lock = threading.Lock()
 
     def connected(self):
         return bool(self.output and not self.failed and self.output.is_connected())
@@ -3934,8 +4686,10 @@ class Link:
         if self.connected():
             try:
                 self.outbox.put_nowait((self.output.disconnects, time.monotonic(), text))
+                return True
             except Full:
                 self.failed = True
+        return False
 
     def notice(self, item):
         if not self.connected():
@@ -3983,6 +4737,54 @@ class Link:
             return
         self.last_photo = {"status": "pending"}
         self.send((jpeg, permitted))
+
+    def video(self, chat_id, artifact, *, still_fresh):
+        """Upload one already validated recording to the bound private chat.
+
+        The controller invokes this from its own worker and never retries.
+        Dynamic authorization is checked before reading, before upload and
+        before sending the media message through the Feishu adapter.
+        """
+        def fresh():
+            try:
+                return bool(self.connected() and still_fresh() is True)
+            except Exception:
+                return False
+
+        if chat_id != self.chat or not fresh() or getattr(artifact, "path", None) is None:
+            return Receipt("failed")
+        duration_ms = getattr(artifact, "duration_ms", None)
+        size_bytes = getattr(artifact, "size_bytes", None)
+        if (type(duration_ms) is not int or not 500 <= duration_ms <= 61000
+                or type(size_bytes) is not int or not 0 < size_bytes <= 30 * 1024 * 1024):
+            return Receipt("failed")
+        try:
+            path = Path(artifact.path)
+            info = path.lstat()
+            if path.is_symlink() or not path.is_file() or info.st_size != size_bytes:
+                return Receipt("failed")
+            data = path.read_bytes()
+        except (OSError, ValueError):
+            return Receipt("failed")
+        if len(data) != size_bytes:
+            del data
+            return Receipt("failed")
+        duration_seconds = max(1, min(60, (duration_ms + 999) // 1000))
+        try:
+            with self._video_lock:
+                if not fresh():
+                    return Receipt("failed")
+                receipt = self.output.send_video(
+                    self.chat, data, duration_seconds=duration_seconds,
+                    still_fresh=fresh)
+        except Exception:
+            return Receipt("unknown")
+        finally:
+            del data
+        status = getattr(receipt, "status", None)
+        if status not in ("accepted", "failed", "unknown"):
+            return Receipt("unknown")
+        return receipt
 
     def _deliver_auto_notice(self, generation, valid, item):
         options = item.options if isinstance(item.options, dict) else {}
@@ -4073,6 +4875,10 @@ class Link:
             generation, start, text = self.outbox.get()
             try:
                 self.deliver_one(generation, start, text)
+            except Exception:
+                # A failed delivery may already have reached Feishu. Do not
+                # retry it or let it silence later status requests.
+                self.last_send = "unknown"
             finally:
                 del text
 
@@ -4113,6 +4919,26 @@ class Link:
             code = secrets.token_urlsafe(16)
             card = item.card(code)
             receipt = None
+            if item.view_phase:
+                # Browser claim and close arrive asynchronously. Only patch a
+                # menu that still owns this invitation on this connection.
+                previous = self.sent_menu
+                if (not previous or previous.generation != generation
+                        or not previous.message_id or previous.message_id != self.status_message_id
+                        or item.view_key is None or previous.menu.view_key is not item.view_key
+                        or previous.menu.view_phase == "ended"):
+                    return
+                try:
+                    updated = self.output.update_card(previous.message_id, card)
+                except Exception:
+                    self.last_send = "unknown"
+                    return
+                self.last_send = getattr(updated, "status", "unknown")
+                if (getattr(updated, "status", None) == "accepted" and valid()
+                        and self.sent_menu is previous):
+                    self.sent_menu = SentMenu(item, previous.message_id, code, generation,
+                                              time.monotonic() + 900)
+                return
             if (item.patch and item.version in ("edge-v2", "edge-v3")
                     and self.status_message_id
                     and callable(getattr(self.output, "update_card", None))):
@@ -4125,9 +4951,9 @@ class Link:
                         and isinstance(receipt.message_id, str) and receipt.message_id):
                     self.status_message_id = receipt.message_id
             if receipt.status == "accepted" and valid():
-                if self.security_console is not None:
+                if item.version in ("edge-v2", "edge-v3") and self.security_console is not None:
                     self.security_console.dismiss()
-                self.sent_menu = SentMenu(item, receipt.message_id, code, generation,
+                self.sent_menu = SentMenu(item, receipt.message_id or self.status_message_id, code, generation,
                                           item.deadline or time.monotonic()+900)
                 self.sent_history = None
             elif receipt.status == "failed" and valid():
@@ -4300,17 +5126,19 @@ class Link:
             threading.Thread(target=target, daemon=True).start()
 
     def poll(self, commands, monitor, now):
-        if self.output and self.generation != self.output.disconnects:
+        online = self.connected()
+        changed = self.output and self.generation != self.output.disconnects
+        if changed:
             self.generation = self.output.disconnects
             self.event_cards.clear()
             self.sent_history = None
+        # Clean up once per outage, including a reconnect between two polls.
+        if changed or (not online and not self._offline_cleaned):
             if self.security_console is not None:
                 self.security_console.disconnect()
             monitor.close()
-        if not self.connected():
-            if self.security_console is not None:
-                self.security_console.disconnect()
-            monitor.close()
+        self._offline_cleaned = not online
+        if not online:
             return
         if self.security_console is not None:
             self.security_console.connect_generation(self.generation)

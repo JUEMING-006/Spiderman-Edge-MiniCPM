@@ -57,10 +57,15 @@ def identity():
 class Audio:
     """Shared board audio. The caller owns the busy marker, not this class."""
     DEFAULT_VOLUME = 45
+    # Live listening has no software denoise, so keep a higher input gain.
+    # The recording backend uses its own lower gain plus FFmpeg filters.
+    MIC_INPUT_VOLUME = 85
 
     def __init__(self, volume_path=None, volume=None):
         self.player = self.recorder = None
         self.previous = None
+        self.mic_previous = None
+        self.mic_changed = False
         self.lock = threading.RLock()
         self.volume_path = Path(volume_path) if volume_path is not None else None
         self.volume = self._initial_volume(volume)
@@ -98,17 +103,33 @@ class Audio:
 
     def write(self, pcm):
         with self.lock:
-            if self.player is None:
-                from maix import app, audio
-                old = int(app.get_sys_config_kv("audio", "output_volume", "-1"))
-                if not 0 <= old <= 100:
-                    raise ValueError("invalid volume")
-                self.player = audio.Player(sample_rate=16000, format=audio.Format.FMT_S16_LE,
-                                           channel=1, block=False)
-                self.previous = old
-                if not 0 < self.player.volume(self.volume) <= self.volume:
-                    raise ValueError("speaker unavailable")
+            self._ensure_player()
             self._write_buffered(self.player, pcm)
+
+    def prebuffer(self, silence=bytes(4096)):
+        """Fill the official non-blocking Player before live speech starts.
+
+        The MaixPy StreamPlayer example writes 4096 bytes of silence first so
+        the 300 ms hardware ring has a cushion when the first network frame
+        arrives. Without it the first 64 ms chunk starts playing immediately
+        and every later HTTP jitter becomes an audible underrun.
+        """
+        with self.lock:
+            self._ensure_player()
+            self._write_buffered(self.player, bytes(silence))
+
+    def _ensure_player(self):
+        if self.player is not None:
+            return
+        from maix import app, audio
+        old = int(app.get_sys_config_kv("audio", "output_volume", "-1"))
+        if not 0 <= old <= 100:
+            raise ValueError("invalid volume")
+        self.player = audio.Player(sample_rate=16000, format=audio.Format.FMT_S16_LE,
+                                   channel=1, block=False)
+        self.previous = old
+        if not 0 < self.player.volume(self.volume) <= self.volume:
+            raise ValueError("speaker unavailable")
 
     @staticmethod
     def _write_buffered(player, pcm):
@@ -172,11 +193,30 @@ class Audio:
             if self.recorder is None:
                 from maix import audio
                 self.recorder = audio.Recorder(sample_rate=16000, format=audio.Format.FMT_S16_LE, channel=1)
+                volume = getattr(self.recorder, "volume", None)
+                if callable(volume):
+                    try:
+                        previous = volume()
+                        if type(previous) is not int or not 0 <= previous <= 100:
+                            raise ValueError("invalid microphone volume")
+                        self.mic_previous = previous
+                        volume(self.MIC_INPUT_VOLUME)
+                        self.mic_changed = True
+                    except Exception:
+                        self.mic_previous = None
+                        self.mic_changed = False
             return bytes(self.recorder.record(60))
 
     def stop(self):
         with self.lock:
-            self.recorder = None
+            recorder, self.recorder = self.recorder, None
+            if recorder is not None and self.mic_changed and self.mic_previous is not None:
+                try:
+                    recorder.volume(self.mic_previous)
+                except Exception:
+                    pass
+            self.mic_previous = None
+            self.mic_changed = False
             player, self.player = self.player, None
             if player is not None:
                 try:

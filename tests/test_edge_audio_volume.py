@@ -55,6 +55,21 @@ class BufferedPlayer(FakePlayer):
         return super().play(pcm)
 
 
+class FakeRecorder:
+    def __init__(self, **_):
+        self.current_volume = 100
+        self.volumes = []
+
+    def volume(self, value=None):
+        if value is not None:
+            self.volumes.append(value)
+            self.current_volume = value
+        return self.current_volume
+
+    def record(self, _):
+        return b"\x01\x02" * 8
+
+
 class AudioVolumeTests(unittest.TestCase):
     def setUp(self):
         tmp = TemporaryDirectory()
@@ -93,6 +108,23 @@ class AudioVolumeTests(unittest.TestCase):
             self.assertEqual(player.reset_calls, [True])
             self.assertEqual(player.volumes[-1], 80)
 
+    def test_live_speech_prebuffers_official_silence_before_first_frame(self):
+        player = FakePlayer()
+        app = ModuleType("maix.app")
+        app.get_sys_config_kv = lambda *args: "80"
+        maix_audio = ModuleType("maix.audio")
+        maix_audio.Format = SimpleNamespace(FMT_S16_LE=2)
+        maix_audio.Player = lambda **kwargs: player
+        maix = ModuleType("maix")
+        maix.app, maix.audio = app, maix_audio
+        with patch.dict(sys.modules, {"maix": maix, "maix.app": app, "maix.audio": maix_audio}):
+            audio = Audio(volume_path=self.path)
+            pcm = b"\x01\x02" * 32
+            audio.prebuffer()
+            audio.write(pcm)
+            self.assertEqual(player.played, [bytes(4096), pcm])
+            audio.stop()
+
     def test_write_and_drain_use_player_buffer_space(self):
         player = BufferedPlayer()
         app = ModuleType("maix.app")
@@ -118,6 +150,22 @@ class AudioVolumeTests(unittest.TestCase):
             self.assertFalse(audio.drain(timeout=0.02))
             player.remaining = 16
             self.assertTrue(audio.drain(timeout=0.2))
+
+    def test_live_microphone_uses_separate_gain_and_restores_original_volume(self):
+        recorder = FakeRecorder()
+        maix_audio = ModuleType("maix.audio")
+        maix_audio.Format = SimpleNamespace(FMT_S16_LE=2)
+        maix_audio.Recorder = lambda **kwargs: recorder
+        maix = ModuleType("maix")
+        maix.audio = maix_audio
+        with patch.dict(sys.modules, {"maix": maix, "maix.audio": maix_audio}):
+            audio = Audio(volume_path=self.path)
+            self.assertEqual(audio.read(), b"\x01\x02" * 8)
+            self.assertEqual(recorder.volumes, [Audio.MIC_INPUT_VOLUME])
+            self.assertGreaterEqual(Audio.MIC_INPUT_VOLUME, 80)
+            audio.stop()
+            self.assertEqual(recorder.volumes, [Audio.MIC_INPUT_VOLUME, 100])
+            self.assertEqual(recorder.current_volume, 100)
 
 
 if __name__ == "__main__":

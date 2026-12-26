@@ -74,6 +74,37 @@ class Policy:
             paused.discard(name)
         return replace(self, paused=tuple(k for k in FEATURES if k in paused))
 
+    def operator_audio(self, enabled):
+        """Bind both live-audio directions to the authenticated Feishu operator.
+
+        The local physical privacy stop remains authoritative. Ordinary
+        per-feature opening no longer requires a separate visit to the board.
+        """
+        if type(enabled) is not bool or self.privacy:
+            raise PermissionError
+        audio = {"喊话", "现场回话"}
+        allowed = set(self.allowed)
+        paused = set(self.paused)
+        if enabled:
+            allowed.update(audio)
+            paused.difference_update(audio)
+        else:
+            allowed.difference_update(audio)
+            paused.difference_update(audio)
+        return replace(self, allowed=tuple(k for k in FEATURES if k in allowed),
+                       paused=tuple(k for k in FEATURES if k in paused), legacy=False)
+
+    def remote_audio(self, pause):
+        if (type(pause) is not bool or self.privacy
+                or "喊话" not in self.allowed or "现场回话" not in self.allowed):
+            raise PermissionError
+        paused = set(self.paused)
+        if pause:
+            paused.update(("喊话", "现场回话"))
+        else:
+            paused.difference_update(("喊话", "现场回话"))
+        return replace(self, paused=tuple(k for k in FEATURES if k in paused))
+
     def remote_standby(self, pause):
         if self.privacy or not self.standby:
             raise PermissionError

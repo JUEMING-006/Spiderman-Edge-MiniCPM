@@ -7,8 +7,10 @@ import time
 from spiderman.agent.minicpm import VisualReplyError
 
 if __package__:
+    from .camera_quality import PHOTO
     from .map_session import MODEL
 else:
+    from camera_quality import PHOTO
     from map_session import MODEL
 
 
@@ -139,8 +141,8 @@ class Inspection:
     def _capture(self, m, job, clock):
         m.request_epoch, m.request_grant = job["epoch"], job["grant"]
         try:
-            m._open_camera()
-            sample = m.read(m.cam, m.source)
+            m._open_camera(PHOTO)
+            sample = m._read_camera(PHOTO)
         except Exception:
             return "取景失败，请检查设备占用。"
         finally:

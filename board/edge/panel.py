@@ -16,8 +16,9 @@ ROWS = (
     ("现场回话 现场按住才采音", "现场回话"),
     ("待机使用 含等待校准期间", "待机使用"),
     ("网页入口 飞书内网页查看/控制", "网页入口"),
+    ("小巡唤醒和播音 · 文本可能送 MAP 计费", "小巡唤醒"),
 )
-ROW_TOP, ROW_STEP, ROW_HEIGHT = 52, 30, 28
+ROW_TOP, ROW_STEP, ROW_HEIGHT = 48, 25, 23
 AUTO_ROWS = (
     ("事件抓拍", "capture"),
     ("自动发飞书", "feishu"),
@@ -38,16 +39,18 @@ BACK_BUTTON = (12, 8, 96, 44)
 
 
 class Panel:
-    def __init__(self, screen, image):
+    def __init__(self, screen, image, *, legacy_fonts=True):
         self.screen, self.image = screen, image
         self.w, self.h = screen.width(), screen.height()
+        self.logical_w, self.logical_h = 480, 320
         self.down = self.last = self.draft = None
         self.auto_page = False
         self.auto_draft = None
         self.standby = False
         self.web = False
+        self.wake = False
         self.fonts = {}
-        for size in (12, 16, 20, 24, 34):
+        for size in ((12, 16, 20, 24, 34) if legacy_fonts else ()):
             try:
                 font = ImageFont.truetype("/maixapp/share/font/sans.ttf", size)
             except OSError:
@@ -102,10 +105,21 @@ class Panel:
                 ap = getattr(monitor, "auto_policy", None)
                 if monitor.watch and ap is not None and getattr(ap, "voice", False):
                     return "mute_auto"
+                if self.can_ask(monitor):
+                    return "ask"
+
+    @staticmethod
+    def can_ask(monitor):
+        if (monitor.private or monitor.watch or monitor.live or monitor.request is not None
+                or not callable(getattr(monitor, "wake_view", None))):
+            return False
+        return monitor.wake_view().get("state") == "idle"
 
     def tap(self, monitor, zone):
         if zone == "privacy":
             monitor.local_privacy()
+        elif zone == "ask":
+            monitor.ask_local()
         elif zone == "disarm":
             monitor.close()
         elif zone == "end":
@@ -120,6 +134,8 @@ class Panel:
             self.draft = set(policy.allowed) if policy else set()
             self.standby = bool(policy.standby) if policy else False
             self.web = bool(policy.web) if policy else False
+            wake_access = getattr(monitor, "wake_access", None)
+            self.wake = bool(getattr(wake_access, "enabled", False))
             self.auto_page = False
             self.auto_draft = None
         elif zone == "auto":
@@ -155,6 +171,10 @@ class Panel:
                 self._close_settings()
             elif not monitor.watch:
                 allowed = tuple(k for k in FEATURES if k in self.draft)
+                save_wake = getattr(monitor, "save_wake_access", None)
+                if (getattr(monitor, "wake_access", None) is not None
+                        and callable(save_wake) and not save_wake(self.wake)):
+                    return
                 monitor.save_policy(monitor.access.policy.local(allowed, self.standby, self.web))
                 self._close_settings()
             else:
@@ -163,6 +183,8 @@ class Panel:
             self.standby = not self.standby
         elif zone == "网页入口":
             self.web = not self.web
+        elif zone == "小巡唤醒":
+            self.wake = not self.wake
         elif self.auto_page and self.draft is not None and zone in AUTO_FIELDS:
             draft = self.auto_draft if self.auto_draft is not None else AutoPolicy()
             self.auto_draft = draft.local(**{zone: not getattr(draft, zone)})
@@ -180,7 +202,8 @@ class Panel:
         x, y, pressed = point
         if monitor.watch:
             self._close_settings()
-        zone = self.hit(monitor, x * 480 / self.w, y * 320 / self.h) if pressed else None
+        zone = (self.hit(monitor, x * self.logical_w / self.w,
+                         y * self.logical_h / self.h) if pressed else None)
         if monitor.live is not None:
             live = monitor.live
             purpose = getattr(live, "purpose", "video")
@@ -203,14 +226,15 @@ class Panel:
         return bool(zone == "exit" and self.down[0] == zone and now - self.down[1] >= 1)
 
     def display(self, frame):
-        frame = frame.resize((self.w, self.h))
+        if frame.size != (self.w, self.h):
+            frame = frame.resize((self.w, self.h))
         self.screen.show(self.image.from_bytes(self.w, self.h, self.image.Format.FMT_RGB888,
                                                frame.tobytes(), copy=True))
 
     def settings(self):
         if self.auto_page:
             return self.auto_settings()
-        key = ("settings", frozenset(self.draft), self.standby, self.web)
+        key = ("settings", frozenset(self.draft), self.standby, self.web, self.wake)
         if self.last == key:
             return
         self.last = key
@@ -223,13 +247,15 @@ class Panel:
                 active = self.web
             elif name == "待机使用":
                 active = self.standby
+            elif name == "小巡唤醒":
+                active = self.wake
             else:
                 active = name in self.draft
             blocked = name == "现场回话" and "喊话" not in self.draft
             draw.rectangle((16, top, 464, top + ROW_HEIGHT - 1), fill=CARD)
-            draw.text((28, top + 4), label, font=self.fonts[20], fill="white")
+            draw.text((28, top + 3), label, font=self.fonts[16], fill="white")
             state = "关闭" if blocked else ("允许" if active else "关闭")
-            draw.text((390, top + 4), state, font=self.fonts[20],
+            draw.text((390, top + 3), state, font=self.fonts[16],
                       fill=MINT if active and not blocked else MUTED)
         draw.rectangle((AUTO_BUTTON[0], AUTO_BUTTON[1], AUTO_BUTTON[2], AUTO_BUTTON[3]),
                        fill="#246658")
@@ -273,7 +299,9 @@ class Panel:
             draw.text((x + 103, 271), title, anchor="mm", font=self.fonts[24], fill="white")
         self.display(frame)
 
-    def show(self, link, monitor):
+    def show(self, link, monitor, now=None):
+        # ``now`` lets the pet panel schedule local animation. The legacy
+        # panel keeps its original event-driven redraw behaviour.
         if self.draft is not None and not monitor.watch:
             return self.settings()
         self._close_settings()
@@ -297,7 +325,8 @@ class Panel:
             flags = "VPS"
         mode = "未设防"
         if monitor.fault:
-            mode = "相机释放异常"
+            mode = ("语音资源异常" if getattr(monitor, "_wake_resource_fault", False)
+                    else "相机释放异常")
         elif monitor.private:
             mode = "隐私模式"
         elif monitor.watch:
@@ -343,6 +372,18 @@ class Panel:
             note = "正在采集新画面"
         elif monitor.detectors and monitor.detectors.errors:
             note = "、".join(monitor.detectors.errors) + "检测不可用"
+        elif online and not monitor.watch and callable(getattr(monitor, "wake_view", None)):
+            wake = monitor.wake_view()
+            if wake["enabled"]:
+                note = {
+                    "idle": "说「小巡」或点右下角提问",
+                    "speaking": "小巡 · 正在播音",
+                    "answering": "小巡 · 正在查询",
+                    "recording": "小巡 · 请说话（最多 6 秒）",
+                    "recognizing": "小巡 · 正在识别",
+                    "error": "小巡 · 暂不可用",
+                    "paused": "小巡 · 已暂停",
+                }.get(wake["state"], "小巡 · 准备中")
         count = "人数 —" if monitor.count is None else f"约 {monitor.count} 人"
         policy = monitor.access.policy if monitor.access else None
         badges = [k for k in FEATURES if policy and policy.enabled(k)]
@@ -384,7 +425,8 @@ class Panel:
                     ("长按解除" if monitor.private else "隐私模式", monitor.private),
                     (("恢复播报" if auto_voice_paused else "立即静音")
                      if (monitor.watch and getattr(monitor, "announcer", None) is not None and auto_voice)
-                     else ("按住回话" if can_talk else "未通话"),
+                     else ("按住回话" if can_talk else
+                           "点按提问" if online and self.can_ask(monitor) else "未通话"),
                      direction == "site" or (monitor.watch and auto_voice and auto_voice_paused)))
         for i, (title, active) in enumerate(controls):
             left = 18 + i * 151

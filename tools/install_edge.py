@@ -20,6 +20,10 @@ FILES = {
     "main.py": "board/edge/main.py",
     "app.yaml": "board/edge/app.yaml",
     "panel.py": "board/edge/panel.py",
+    "startup_panel.py": "board/edge/startup_panel.py",
+    "pet_panel.py": "board/edge/pet_panel.py",
+    "pet_bg.jpg": "board/edge/pet_bg.jpg",
+    "ui_preferences.py": "board/edge/ui_preferences.py",
     "permissions.py": "board/edge/permissions.py",
     "service.py": "board/edge/service.py",
     "security_agent.py": "spiderman/security/agent.py",
@@ -30,6 +34,7 @@ FILES = {
     "security_lan.py": "board/edge/security_lan.py",
     "security_lan_store.py": "spiderman/security/lan/store.py",
     "security_validate.py": "spiderman/security/validate.py",
+    "camera_quality.py": "board/edge/camera_quality.py",
     "camera_watch.py": "board/edge/camera_watch.py",
     "detectors.py": "board/edge/detectors.py",
     "live.py": "board/edge/live.py",
@@ -46,6 +51,15 @@ FILES = {
     "feishu_voice.py": "board/edge/feishu_voice.py",
     "command_agent.py": "board/edge/command_agent.py",
     "incident_archive.py": "board/edge/incident_archive.py",
+    "recording.py": "board/edge/recording.py",
+    "recording_backend.py": "board/edge/recording_backend.py",
+    "wake_assistant.py": "board/edge/wake_assistant.py",
+    "speech_wake.py": "board/edge/speech_wake.py",
+    "kws_worker.py": "board/edge/kws_worker.py",
+    "speech_session.py": "board/edge/speech_session.py",
+    "wake_reply.py": "board/edge/wake_reply.py",
+    "wake_audio.bank": "board/edge/wake_audio.bank",
+    "wake_access.py": "board/edge/wake_access.py",
     "alert_audio/fire.pcm": "board/edge/alert_audio/fire.pcm",
     "alert_audio/smoke.pcm": "board/edge/alert_audio/smoke.pcm",
     "alert_audio/cover.pcm": "board/edge/alert_audio/cover.pcm",
@@ -60,10 +74,11 @@ FILES = {
     "telemetry.py": "board/edge/telemetry.py",
     "exclusive.py": "board/pineacam/main.py",
 }
-SHARED = ("__init__", "agent/__init__", "agent/minicpm", "app/__init__", "app/watch", "app/intercom", "notifications/__init__",
+SHARED = ("__init__", "agent/__init__", "agent/minicpm", "agent/voice", "app/__init__", "app/watch", "app/intercom", "notifications/__init__",
           "notifications/feishu_scope", "notifications/feishu_input",
           "notifications/feishu_output", "notifications/feishu_sdk", "notifications/watch_card",
-          "notifications/device_card", "notifications/feishu_web")
+    "notifications/device_card",
+          "notifications/feishu_web")
 
 
 def icon():
@@ -108,6 +123,7 @@ def package(*, wheel=None, lan_demo=False):
             z.write(ROOT / src, dest)
         if lan_demo:
             z.write(ROOT / "board/edge/lan_demo.html", "lan_demo.html")
+            z.write(ROOT / "board/edge/lan_recording.js", "lan_recording.js")
             z.write(ROOT / "board/edge/lan_voice.js", "lan_voice.js")
             z.writestr("h5-sdk.js", h5_sdk())
         for name in SHARED:
