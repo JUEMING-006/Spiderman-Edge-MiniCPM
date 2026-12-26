@@ -79,6 +79,10 @@ def run():
 
     monitor = Monitor(config["source_id"], lambda: camera_only(camera),
                       lambda cam, source: read_sample(cam, source, monitor.detectors), link.send,
+                      session_for=lambda profile: camera_only(
+                          camera, profile, image.Format.FMT_YVU420SP),
+                      read_for=lambda cam, source, profile: read_sample(
+                          cam, source, monitor.detectors, profile),
                       photo=link.photo, live_factory=live_factory, menu=link.send, access=access,
                       auto_grants=auto_grants,
                       inspection_model=map_model, auto_model=map_model,

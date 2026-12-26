@@ -8,6 +8,11 @@ from uuid import uuid4
 
 from spiderman.app.watch import Watch
 
+if __package__:
+    from .camera_quality import DETECTION_SIZE, LEGACY, detection_size, resolve_profile
+else:
+    from camera_quality import DETECTION_SIZE, LEGACY, detection_size, resolve_profile
+
 
 def now_ms():
     return time.time_ns() // 1_000_000
@@ -139,18 +144,26 @@ class EdgeWatch(Watch):
 
 
 @contextmanager
-def camera_only(api):
+def camera_only(api, profile=LEGACY, image_format=None):
     """Open, warm up and close one camera; the caller owns the busy marker."""
-    cam = api.Camera(640, 480)
+    profile = resolve_profile(profile)
+    options = {}
+    if profile.width == 1920 and image_format is not None:
+        options["format"] = image_format
+    cam = api.Camera(profile.width, profile.height, **options)
     try:
-        cam.skip_frames(12)
-        exposure = cam.exposure()
-        # MaixCAM2 gain() reports TOTAL gain (analog * digital). Writing that
-        # value back through gain(value) sets analog gain and clips the image
-        # to white. Keep the sensor's current analog gain and only freeze the
-        # exposure at its current setting.
-        cam.exposure(exposure)
-        cam.skip_frames(5)
+        cam.skip_frames(profile.warmup)
+        if profile.auto_exposure:
+            cam.exp_mode(api.AeMode.Auto)
+            cam.awb_mode(api.AwbMode.Auto)
+        else:
+            exposure = cam.exposure()
+            # MaixCAM2 gain() reports TOTAL gain (analog * digital). Writing that
+            # value back through gain(value) sets analog gain and clips the image
+            # to white. Keep the sensor's current analog gain and only freeze the
+            # exposure at its current setting.
+            cam.exposure(exposure)
+        cam.skip_frames(profile.settle)
         yield cam
     finally:
         cam.close()
@@ -159,32 +172,83 @@ def camera_only(api):
 
 
 @contextmanager
-def camera_session(api, marker, busy):
+def camera_session(api, marker, busy, profile=LEGACY):
     with busy(marker):
-        with camera_only(api) as cam:
+        with camera_only(api, profile) as cam:
             yield cam
 
 
-def read_sample(cam, source, detectors=None):
+def _is_yvu420sp(frame):
+    formatter = getattr(frame, "format", None)
+    if not callable(formatter):
+        return False
+    try:
+        return "YVU420SP" in str(formatter())
+    except Exception:
+        return False
+
+
+def _yvu420sp_to_rgb(frame):
+    """Convert MaixCAM's 1080P YVU420SP frame to an RGB array for the NPU."""
+    import cv2
+    import numpy as np
+
+    width, height = int(frame.width()), int(frame.height())
+    data = bytes(frame.to_bytes(copy=True))
+    if (width <= 0 or height <= 0 or height % 2
+            or len(data) != width * height * 3 // 2):
+        raise ValueError("unexpected YVU420SP frame")
+    raw = np.frombuffer(data, dtype=np.uint8).reshape(height * 3 // 2, width)
+    return cv2.cvtColor(raw, cv2.COLOR_YUV2RGB_NV21)
+
+
+def _converted_rgb_frame(frame):
+    from maix import image as maix_image
+
+    return maix_image.cv2image(_yvu420sp_to_rgb(frame), bgr=False, copy=True)
+
+
+def read_sample(cam, source, detectors=None, profile=LEGACY):
     from PIL import Image
 
+    profile = resolve_profile(profile)
     cam.clear_buff()
     at = now_ms()
     raw = cam.read(block_ms=1500)
     if raw is None:
         raise TimeoutError("camera read failed")
     started = time.monotonic()
+    detection_frame = None
+    converted_frame = None
     try:
-        boxes, hazards, clear = detectors.detect(raw) if detectors else ((), (), False)
+        if detectors:
+            target = detection_size(profile)
+            if (profile.width, profile.height) != target:
+                detection_frame = raw.resize(*target)
+            if _is_yvu420sp(detection_frame if detection_frame is not None else raw):
+                converted_frame = _converted_rgb_frame(
+                    detection_frame if detection_frame is not None else raw)
+                detection_frame = converted_frame
+            boxes, hazards, clear = detectors.detect(
+                detection_frame if detection_frame is not None else raw)
+        else:
+            boxes, hazards, clear = (), (), False
         detected = time.monotonic()
-        jpeg = bytes(raw.to_jpeg(85).to_bytes(copy=True))
+        jpeg = bytes(raw.to_jpeg(profile.jpeg_quality).to_bytes(copy=True))
         encoded = time.monotonic()
     finally:
+        del converted_frame
+        del detection_frame
         del raw
     with Image.open(BytesIO(jpeg), formats=["JPEG"]) as im:
-        if im.size != (640, 480):
+        if im.size != (profile.width, profile.height):
             raise ValueError("unexpected camera frame")
+        # JPEG draft decoding reduces memory for large captures. Keep enough
+        # samples for luminance and fire-colour statistics, never NPU input.
+        im.draft("RGB", DETECTION_SIZE)
         rgb = im.convert("RGB")
+        if rgb.width > DETECTION_SIZE[0] or rgb.height > DETECTION_SIZE[1]:
+            rgb.thumbnail(DETECTION_SIZE)
         gray = rgb.convert("L")
     warm, core, spread = _fire_color_stats(rgb)
     # Color can veto a weak visual match, never create an NPU hit or edit its score.
@@ -210,6 +274,7 @@ def read_sample(cam, source, detectors=None):
                            smoke_score=float((scores or {}).get("smoke_max", 0.0) or 0.0),
                            boxes=boxes, hazards=hazards, clear=clear,
                            mean=mean,
+                           quality=profile.key, width=profile.width, height=profile.height,
                             bright=100*sum(hist[230:])/size, dark=100*sum(hist[:26])/size,
                             timings=dict(detect_ms=round((detected - started) * 1000, 2),
                                          encode_ms=round((encoded - detected) * 1000, 2)))

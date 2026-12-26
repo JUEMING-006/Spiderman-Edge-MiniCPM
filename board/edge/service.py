@@ -15,6 +15,7 @@ from uuid import uuid4
 from spiderman.app.watch import NAMES
 if __package__:
     from .camera_watch import EdgeWatch
+    from .camera_quality import LEGACY, LIVE_HD, PHOTO, WATCH, live_profile
     from .auto_policy import AutoPolicy
     from .auto_events import AutoEvents, AutoNotice, event_summary, event_analysis_text, event_recapture_text
     from .lan_demo import LanDemo
@@ -25,6 +26,7 @@ if __package__:
     from .permissions import FEATURES
 else:
     from camera_watch import EdgeWatch
+    from camera_quality import LEGACY, LIVE_HD, PHOTO, WATCH, live_profile
     from auto_policy import AutoPolicy
     from auto_events import AutoEvents, AutoNotice, event_summary, event_analysis_text, event_recapture_text
     from lan_demo import LanDemo
@@ -375,10 +377,12 @@ class Monitor:
                  menu=None, access=None, lease=None, web=None, online=None, photo_status=None,
                  metrics=None, signer=None, inspection_model=None, auto_model=None,
                  announcer=None, notice=None, wall_clock=None, auto_grants=None,
-                 archive=None):
+                 archive=None, session_for=None, read_for=None):
         self.signer = signer
         self.inspection = Inspection(inspection_model) if inspection_model is not None else None
         self.source, self.session, self.read, self.send = source, session, read, send
+        self.session_for, self.read_for = session_for, read_for
+        self.camera_profile = None
         self.auto_grants = auto_grants
         self.archive = archive
         self.auto_policy = auto_grants.policy if auto_grants is not None else AutoPolicy()
@@ -750,7 +754,7 @@ class Monitor:
                 return
             if self.watch is None:
                 try:
-                    self._open_camera()
+                    self._open_camera(LIVE_HD)
                 except Exception as exc:
                     self.problem = ("相机有占用标记，请现场核查" if isinstance(exc, FileExistsError)
                                     else "相机启动失败，请检查设备")
@@ -860,25 +864,43 @@ class Monitor:
             self.problem = "相机释放异常，请到现场检查"
             return False
 
-    def _open_camera(self):
+    def _open_camera(self, profile=WATCH):
         if self.owner is not None and self.cam is not None:
-            return self.cam
+            if self.session_for is None or self.camera_profile == profile:
+                return self.cam
+            if not self._close_camera():
+                raise OSError("camera release failed")
         if self.fault:
             return None
         self._ensure_lease()
         owner = None
         try:
-            owner = self.session()
+            owner = (self.session_for(profile) if self.session_for is not None
+                     else self.session())
             cam = owner.__enter__()
         except Exception:
             self._release_lease_if_idle()
             raise
         self.owner, self.cam = owner, cam
+        self.camera_profile = profile
         return cam
+
+    def _read_camera(self, profile=WATCH):
+        if self.read_for is not None:
+            return self.read_for(self.cam, self.source, profile)
+        return self.read(self.cam, self.source)
+
+    def _live_profile(self):
+        if self.watch is not None:
+            return WATCH
+        if isinstance(self.live, LanDemo):
+            return live_profile(getattr(self.live, "quality", "hd"))
+        return LEGACY
 
     def _close_camera(self):
         owner, self.owner = self.owner, None
         self.cam = None
+        self.camera_profile = None
         ok = True
         if owner is not None:
             try:
@@ -2436,7 +2458,7 @@ class Monitor:
         if self.owner is None or self.cam is None:
             started = time.monotonic()
             try:
-                self._open_camera()
+                self._open_camera(PHOTO)
             except Exception as exc:
                 self.problem = ("相机有占用标记，请现场核查" if isinstance(exc, FileExistsError)
                                 else "相机启动失败，请检查设备")
@@ -2444,7 +2466,7 @@ class Monitor:
                 return
             self._photo_open_ms = round((time.monotonic() - started) * 1000, 1)
         try:
-            sample = self.read(self.cam, self.source)
+            sample = self._read_camera(PHOTO)
         except Exception:
             if self.live is not None and self._live_purpose(self.live) == "video":
                 self.disconnect_view()
@@ -2482,7 +2504,8 @@ class Monitor:
         try:
             live = LanDemo(self.signer if voice else None,
                            alarm=bool(self._voice_allowed("喊话")),
-                           volume=self._audio_volume())
+                           volume=self._audio_volume(),
+                           watching=self.watch is not None)
             self.live = live
             live.thread.start()
         except FileNotFoundError:
@@ -2516,7 +2539,8 @@ class Monitor:
         try:
             live = LanDemo(self.signer if self._voice_allowed("喊话") else None,
                            alarm=bool(self._voice_allowed("喊话")),
-                           volume=self._audio_volume())
+                           volume=self._audio_volume(),
+                           watching=self.watch is not None)
             live.thread.start()
         except Exception:
             if live is not None:
@@ -2548,6 +2572,7 @@ class Monitor:
             self._stop_pending_demo()
             return
         self._pending_demo = None
+        pending.set_watching(self.watch is not None)
         self.live = pending
         self.video_epoch += 1
 
@@ -3061,7 +3086,7 @@ class Monitor:
         reused = self.owner is not None and self.cam is not None
         if not reused:
             try:
-                self._open_camera()
+                self._open_camera(WATCH)
             except Exception as exc:
                 self.close()
                 self.problem = ("相机有占用标记，请现场核查" if isinstance(exc, FileExistsError)
@@ -3346,12 +3371,12 @@ class Monitor:
             self._auto_paused = False
             return True
         try:
-            self._open_camera()
+            self._open_camera(WATCH)
         except Exception:
             self._auto_recovery_failed(job, "camera_open_failed")
             return False
         try:
-            sample = self.read(self.cam, self.source)
+            sample = self._read_camera(WATCH)
         except Exception:
             self._auto_recovery_failed(job, "frame_read_failed")
             return False
@@ -3579,7 +3604,7 @@ class Monitor:
 
     def _step_watch(self, clock):
         try:
-            sample = self.read(self.cam, self.source)
+            sample = self._read_camera(WATCH)
         except Exception:
             self.close()
             self.problem = "取景中断，请检查设备"
@@ -3697,28 +3722,31 @@ class Monitor:
             if self.request is not None:
                 self._step_standby_photo(clock)
             return
-        if self.owner is None or self.cam is None:
-            if self.fault:
-                return
-            try:
-                self._open_camera()
-            except Exception as exc:
-                self.disconnect_view()
-                self.problem = ("相机有占用标记，请现场核查" if isinstance(exc, FileExistsError)
-                                else "相机启动失败，请检查设备")
-                self.send("实时查看未启动，请检查设备占用。")
-                return
+        if self.fault:
+            return
+        profile = self._live_profile()
+        try:
+            self._open_camera(profile)
+        except Exception as exc:
+            self.disconnect_view()
+            self.problem = ("相机有占用标记，请现场核查" if isinstance(exc, FileExistsError)
+                            else "相机启动失败，请检查设备")
+            self.send(self.problem + "。")
+            return
         if not self._video_allowed():
             self._cleanup_live(notify=True)
             return
         try:
-            sample = self.read(self.cam, self.source)
+            sample = self._read_camera(profile)
         except Exception:
             self.disconnect_view()
             self.problem = "取景中断，请检查设备"
             self.send("取景中断，已结束查看。请检查设备。")
             return
-        live.publish(sample.jpeg)
+        if isinstance(live, LanDemo):
+            live.publish(sample.jpeg, profile.key)
+        else:
+            live.publish(sample.jpeg)
         self._drain_manual_alarm()
         if self.request is not None:
             now = clock()
@@ -3735,17 +3763,17 @@ class Monitor:
         if not self._web_video_allowed():
             self._end_web_view("revoked", from_server=True)
             return
-        if self.owner is None or self.cam is None:
-            try:
-                self._open_camera()
-            except Exception as exc:
-                self.problem = ("相机有占用标记，请现场核查" if isinstance(exc, FileExistsError)
-                                else "相机启动失败，请检查设备")
-                self._web_notice = self.problem
-                self._end_web_view("revoked", from_server=True)
-                return
+        profile = LIVE_HD
         try:
-            sample = self.read(self.cam, self.source)
+            self._open_camera(profile)
+        except Exception as exc:
+            self.problem = ("相机有占用标记，请现场核查" if isinstance(exc, FileExistsError)
+                            else "相机启动失败，请检查设备")
+            self._web_notice = self.problem
+            self._end_web_view("revoked", from_server=True)
+            return
+        try:
+            sample = self._read_camera(profile)
         except Exception:
             self.problem = "取景中断，请检查设备"
             self._web_notice = self.problem

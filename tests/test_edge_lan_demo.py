@@ -112,6 +112,67 @@ class DemoTests(unittest.TestCase):
         self.demo.deadline = time.monotonic()-1
         self.released()
 
+    def test_live_quality_switch_waits_for_new_frame_and_rejects_late_old_frame(self):
+        self.m.session_for = lambda profile: self.cam.cm()
+        self.viewing()
+        self.assertEqual(self.http("quality", "bad", body=b"fhd")[0], 403)
+        self.assertEqual(self.http("quality", self.key, body=b"8k")[0], 422)
+        self.assertEqual(self.http("quality", self.key, body=b"fhd")[0], 200)
+        self.assertEqual(self.http("frame", self.key)[0], 204)
+        self.demo.publish(b"late HD", "hd")
+        self.assertEqual(self.http("frame", self.key)[0], 204)
+        self.m.step(lambda: 1250)
+        self.assertEqual(self.m.camera_profile.key, "fhd")
+        status, _, headers = self.http("frame", self.key)
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["X-Quality"], "fhd")
+        self.assertEqual(self.http("stop", self.key)[0], 204)
+        self.m.step(lambda: 1300)
+        self.assertIsNone(self.m.live)
+        self.assertEqual((self.cam.opens, self.cam.closes), (2, 2))
+
+    def test_live_camera_failure_reports_startup_reason(self):
+        self.m.send = Mock()
+        self.m._open_camera = Mock(side_effect=OSError("unsupported"))
+        self.m._start_demo()
+        demo = self.m.live
+        self.demo = demo
+        status, key, _ = self.http("claim", demo.pin)
+        self.assertEqual(status, 200)
+        self.assertEqual(self.http("frame", key.decode())[0], 204)
+        self.m.step(lambda: 1100)
+        messages = [call.args[0] for call in self.m.send.call_args_list
+                    if call.args and isinstance(call.args[0], str)]
+        self.assertTrue(
+            any("相机启动失败，请检查设备。" in message for message in messages),
+            messages,
+        )
+        self.assertFalse(any("占用" in message for message in messages))
+
+    def test_watch_locks_hd_and_does_not_reopen_the_camera(self):
+        self.m.command("开启值守", 1000)
+        self.m._start_demo()
+        self.demo = self.m.live
+        status, key, headers = self.http("claim", self.demo.pin)
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["X-Quality-Locked"], "1")
+        token = key.decode()
+        self.assertEqual(self.http("frame", token)[0], 204)
+        self.assertEqual(self.http("quality", token, body=b"fhd")[0], 409)
+        self.assertEqual(self.demo.quality, "hd")
+        self.assertEqual(self.cam.opens, 1)
+
+    def test_live_fhd_can_deliver_a_large_bounded_frame(self):
+        self.viewing()
+        self.assertEqual(self.http("quality", self.key, body=b"fhd")[0], 200)
+        data = b"x" * (1024 * 1024 + 1)
+        self.demo.publish(data, "fhd")
+        status, received, headers = self.http("frame", self.key)
+        self.assertEqual((status, len(received)), (200, len(data)))
+        self.assertEqual(headers["X-Quality"], "fhd")
+        self.demo.publish(b"x" * (2 * 1024 * 1024 + 1), "fhd")
+        self.assertEqual(self.http("frame", self.key, after=headers["X-Frame"])[0], 204)
+
     def test_person_frames_keep_live_view_running(self):
         self.viewing()
         before = self.demo.seq
@@ -212,6 +273,10 @@ class DemoTests(unittest.TestCase):
         self.assertIn('fetch("alarm"', page)
         self.assertIn('id="volDown"', page)
         self.assertIn('fetch("volume"', page)
+        self.assertIn('data-quality="sd"', page)
+        self.assertIn('data-quality="hd"', page)
+        self.assertIn('data-quality="fhd"', page)
+        self.assertIn('fetch("quality"', page)
         self.assertIn('<meta name="showBottomNavBar" content="false" lk-config>', page)
         self.assertIn('<meta name="navBgColor" content="F4F1E9,F4F1E9" lk-config>', page)
         self.assertIn('id="voiceSlot"', page)

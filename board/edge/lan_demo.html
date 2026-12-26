@@ -24,9 +24,9 @@ header{display:flex;align-items:flex-end;justify-content:space-between;gap:12px}
 h1{margin:0;font-size:32px;line-height:.98;letter-spacing:-.045em}
 .network{display:inline-flex;align-items:center;gap:7px;min-height:30px;padding:6px 10px;border-radius:999px;background:#e0f1ea;color:#075243;font-size:12px;font-weight:800;white-space:nowrap}
 .network i{width:8px;height:8px;border-radius:50%;background:#16a382}
-.video-card{position:relative;aspect-ratio:4/3;border-radius:24px;overflow:hidden;background:#17201d;box-shadow:0 16px 36px rgba(29,50,41,.16)}
+.video-card{position:relative;width:100%;aspect-ratio:var(--frame-ratio,4/3);border-radius:24px;overflow:hidden;background:#17201d;box-shadow:0 16px 36px rgba(29,50,41,.16)}
 .video-card:after{content:"";position:absolute;inset:0;border-radius:inherit;box-shadow:inset 0 0 0 1px rgba(255,255,255,.32);pointer-events:none}
-canvas{width:100%;height:100%;display:block;object-fit:cover;background:#17201d}
+canvas{position:absolute;inset:0;width:100%;height:100%;display:block;object-fit:contain;background:#17201d}
 #label{position:absolute;inset:0;z-index:2;display:grid;place-items:center;padding:24px;background:linear-gradient(160deg,#1a2824,#0f1715);color:#f7fbf9;text-align:center;font-size:15px;font-weight:750}
 #label:empty{display:none}
 .camera-tag{position:absolute;left:14px;bottom:14px;z-index:3;padding:7px 10px;border-radius:10px;background:rgba(11,18,16,.76);color:#fff;font-size:12px;font-weight:750;backdrop-filter:blur(8px)}
@@ -35,6 +35,11 @@ canvas{width:100%;height:100%;display:block;object-fit:cover;background:#17201d}
 #state{font-size:17px;font-weight:800}
 #stats{color:#62716b;font-size:13px;text-align:right;font-variant-numeric:tabular-nums}
 .status-panel p{margin:7px 0 0;color:#62716b;font-size:13px}
+.quality-panel{display:grid;grid-template-columns:auto 1fr;align-items:center;gap:10px;padding:10px 12px;border:1px solid #c8d0ca;border-radius:16px;background:#fffdf8}
+.quality-panel>span{color:#52615b;font-size:13px;font-weight:800}
+.quality-options{display:grid;grid-template-columns:repeat(3,1fr);gap:5px}
+.quality-options button{min-height:38px;border:1px solid #d3dad5;border-radius:10px;background:#fff;color:#52615b;font-size:13px;font-weight:800}
+.quality-options button[aria-pressed="true"]{border-color:#0b6c58;background:#e0f1ea;color:#075243}
 .voice-mode{margin:-7px 2px -3px!important;color:#0b6c58!important;font-size:12px!important;font-weight:750}
 #entry{display:grid;gap:10px;padding:15px 16px;border:1px solid #c8d0ca;border-radius:18px;background:#fffdf8}
 #entry label{font-size:14px;font-weight:750}
@@ -64,6 +69,8 @@ button{transition:transform 120ms cubic-bezier(.23,1,.32,1),background-color 140
   .video-card{flex:0 0 150px;aspect-ratio:auto}
   .status-panel{padding:11px 13px;border-radius:15px}
   .status-panel p{display:none}
+  .quality-panel{padding:7px 9px}
+  .quality-options button{min-height:34px}
   .controls{gap:8px}
   #voiceSlot>button,#start{min-height:48px;font-size:16px}
   #warn,#volumeRow{min-height:48px}
@@ -71,12 +78,14 @@ button{transition:transform 120ms cubic-bezier(.23,1,.32,1),background-color 140
   #note{font-size:11px}
 }
 @media(orientation:landscape) and (max-height:520px){
-  main{width:100%;max-width:none;min-height:100dvh;display:grid;grid-template-columns:minmax(0,1.15fr) minmax(280px,.85fr);grid-template-rows:auto auto 1fr;column-gap:14px;row-gap:8px;padding:8px}
+  main{width:100%;max-width:none;min-height:100dvh;display:grid;grid-template-columns:minmax(0,1.15fr) minmax(280px,.85fr);grid-template-rows:auto auto auto 1fr;column-gap:14px;row-gap:8px;padding:8px}
   header{grid-column:1/-1}
   .video-card{grid-column:1;grid-row:2/4;min-height:0;height:calc(100dvh - 70px);aspect-ratio:auto}
   .status-panel{grid-column:2;grid-row:2;padding:10px 12px}
   .status-panel p{display:none}
-  #entry,.controls{grid-column:2;grid-row:3;align-self:end;margin-top:0;padding-top:0;background:none}
+  .quality-panel{grid-column:2;grid-row:3}
+  #entry,.controls{grid-column:2;grid-row:4;align-self:end;margin-top:0;padding-top:0;background:none}
+  #entry:not([hidden])+.controls{grid-row:5}
   #end{min-height:44px}
   #note{font-size:11px}
 }
@@ -87,7 +96,7 @@ button{transition:transform 120ms cubic-bezier(.23,1,.32,1),background-color 140
   <div><p class="eyebrow">工作室巡隙智检</p><h1>现场查看</h1></div>
   <span class="network"><i></i>受控私网</span>
 </header>
-<section class="video-card">
+<section class="video-card" id="videoCard">
   <canvas id="view" width="640" height="480"></canvas>
   <div id="label">输入六位码后开始查看</div>
   <span class="camera-tag">松果 CAM</span>
@@ -95,6 +104,14 @@ button{transition:transform 120ms cubic-bezier(.23,1,.32,1),background-color 140
 <section class="status-panel" aria-live="polite">
   <div class="status-line"><strong id="state" role="status">等待确认</strong><span id="stats">单人查看</span></div>
   <p>画面仅在当前飞书网页内解码。离开页面后自动结束。</p>
+</section>
+<section id="qualityPanel" class="quality-panel" aria-label="现场画质" hidden>
+  <span>画质</span>
+  <div class="quality-options" role="group" aria-label="选择实时画面清晰度">
+    <button id="qualitySd" type="button" data-quality="sd" aria-pressed="false">流畅</button>
+    <button id="qualityHd" type="button" data-quality="hd" aria-pressed="true">高清</button>
+    <button id="qualityFhd" type="button" data-quality="fhd" aria-pressed="false">超清</button>
+  </div>
 </section>
 <p id="voiceMode" class="voice-mode" data-voice-mode hidden></p>
 <div id="entry">
@@ -118,8 +135,20 @@ button{transition:transform 120ms cubic-bezier(.23,1,.32,1),background-color 140
 <script>
 const el=id=>document.getElementById(id);
 const canvas=el("view"), ctx=canvas.getContext("2d");
+const qualityButtons=["qualitySd","qualityHd","qualityFhd"].map(el);
 let active=false, token="", last="0", first=0, frames=0, deadline=0;
 let pending, next, timer, expiry, url, warningTimer, warningBusy=false, volume=60, volumeBusy=false;
+let selectedQuality="hd", qualityBusy=false, requestedQuality="";
+function showQualityControls(locked){
+  el("qualityPanel").hidden=!!locked;
+}
+function setQualitySelection(value){
+  if(!["sd","hd","fhd"].includes(value)) return;
+  selectedQuality=value;
+  qualityButtons.forEach(button=>{
+    button.setAttribute("aria-pressed",String(button.dataset.quality===value));
+  });
+}
 function finish(reason){
   if(!active) return;
   if(window.stopSpeaking) window.stopSpeaking(true);
@@ -128,6 +157,7 @@ function finish(reason){
   clearTimeout(next);clearTimeout(timer);clearTimeout(expiry);clearTimeout(warningTimer);
   warningBusy=false;el("warn").disabled=false;el("warn").textContent="手动警告";el("warn").hidden=true;delete el("warn").dataset.state;
   volumeBusy=false;el("volDown").disabled=el("volUp").disabled=false;el("volumeRow").hidden=true;
+  qualityBusy=false;requestedQuality="";el("qualityPanel").hidden=true;
   if(pending) pending.abort();
   if(url) URL.revokeObjectURL(url);
   if(token) fetch("stop",{method:"POST",headers:{"X-Viewer":token},keepalive:true}).catch(()=>{});
@@ -161,6 +191,15 @@ async function pull(){
     }
     const id=r.headers.get("X-Frame");
     if(!r.ok || r.headers.get("Content-Type")!=="image/jpeg" || !(Number(id)>Number(last))) throw Error();
+    const quality=r.headers.get("X-Quality");
+    const locked=r.headers.get("X-Quality-Locked")==="1";
+    if(!locked && requestedQuality && quality!==requestedQuality){
+      next=setTimeout(pull,80);
+      return;
+    }
+    requestedQuality="";
+    showQualityControls(locked);
+    if(quality!==selectedQuality) setQualitySelection(quality);
     const blob=await r.blob();
     if(!active) return;
     const img=new Image();
@@ -171,18 +210,37 @@ async function pull(){
     if(canvas.width!==img.width || canvas.height!==img.height){
       canvas.width=img.width;canvas.height=img.height;
     }
+    el("videoCard").style.setProperty("--frame-ratio",img.width+"/"+img.height);
     ctx.drawImage(img,0,0);
     last=id;
     const now=performance.now();
     if(!frames++) first=now;
     const fps=frames>1?((frames-1)*1000/(now-first)).toFixed(1)+" 帧/秒 · ":"";
     el("label").textContent="";
-    el("state").textContent="现场画面";
+    el("state").textContent=locked?"值守中 · 高清":"现场画面";
     if(frames===1 && window.prepareVoice) window.prepareVoice();
-    el("stats").textContent=fps+"剩余 "+Math.ceil((deadline-now)/1000)+" 秒";
+    el("stats").textContent=fps+img.width+"×"+img.height+" · 剩余 "+Math.ceil((deadline-now)/1000)+" 秒";
     watch(3000);
     next=setTimeout(pull,Math.max(0,150-(performance.now()-started)));
   }catch{finish("连接已中断");}
+}
+async function changeQuality(value){
+  if(!active || qualityBusy || requestedQuality || document.hidden || value===selectedQuality) return;
+  qualityBusy=true;
+  requestedQuality=value;
+  watch(10000);
+  qualityButtons.forEach(button=>button.disabled=true);
+  el("state").textContent="正在切换画质";
+  try{
+    const r=await fetch("quality",{method:"POST",cache:"no-store",credentials:"omit",redirect:"error",
+      headers:{"X-Viewer":token,"Content-Type":"text/plain"},body:value});
+    if(!r.ok && active){
+      requestedQuality="";
+      el("state").textContent=r.status===403?"查看凭证已失效":r.status===409?"值守中暂不能切换画质":"画质切换失败";
+    }
+  }catch{requestedQuality="";if(active) el("state").textContent="画质切换失败，请检查连接";}
+  qualityBusy=false;
+  qualityButtons.forEach(button=>button.disabled=false);
 }
 async function begin(key){
   if(active || document.hidden) return;
@@ -216,6 +274,9 @@ async function begin(key){
   }catch{finish("入口已关闭或无法连接");}
 }
 el("start").onclick=()=>begin(el("pin").value);
+qualityButtons.forEach(button=>{
+  button.onclick=()=>changeQuality(button.dataset.quality);
+});
 const directCode=location.hash.slice(1);
 if(/^[0-9]{6}$/.test(directCode)){
   history.replaceState(null,"",location.pathname);

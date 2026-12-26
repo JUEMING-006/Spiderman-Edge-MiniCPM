@@ -8,6 +8,11 @@ import secrets
 import threading
 import time
 
+if __package__:
+    from .camera_quality import LIVE_PROFILES
+else:
+    from camera_quality import LIVE_PROFILES
+
 VOICE_PORT = 18761
 
 
@@ -15,7 +20,7 @@ class LanDemo:
     purpose = "video"
     flags = "V"
 
-    def __init__(self, signer=None, alarm=False, volume=45):
+    def __init__(self, signer=None, alarm=False, volume=45, watching=False):
         from http.server import BaseHTTPRequestHandler, HTTPServer
         if __package__:
             from .live import wifi_address
@@ -27,6 +32,8 @@ class LanDemo:
         sdk = None
         self.signer = signer
         self.speaker = self.signed = None
+        self.quality = "hd"
+        self.quality_locked = watching
         self.alarm_enabled = bool(alarm)
         self.alarm_requested = False
         self.last_alarm = 0.0
@@ -81,7 +88,7 @@ class LanDemo:
                 self.send_response_only(code)
                 self.end_headers()
 
-            def reply(self, code, data=b"", mime="text/plain", seq=None):
+            def reply(self, code, data=b"", mime="text/plain", seq=None, frame_quality=None):
                 self.send_response_only(code)
                 self.send_header("Cache-Control", "no-store, private")
                 self.send_header("Content-Type", mime)
@@ -95,6 +102,9 @@ class LanDemo:
                                  "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
                 if seq is not None:
                     self.send_header("X-Frame", str(seq))
+                if frame_quality:
+                    self.send_header("X-Quality", frame_quality)
+                self.send_header("X-Quality-Locked", "1" if demo.quality_locked else "0")
                 self.send_header("X-Remaining-Ms", str(max(0, int((demo.deadline-time.monotonic())*1000))))
                 self.send_header("X-Volume", str(demo.volume))
                 self.end_headers()
@@ -120,12 +130,13 @@ class LanDemo:
                 if (self.headers.get("Host") != demo.host or self.headers.get("Origin") != demo.origin
                         or len(size)>4 or not size.isascii() or not size.isdecimal()
                         or (not 0 < int(size) <= 8236 if op == "pcm"
-                            else not 0 < int(size) <= 3 if op == "volume" else size != "0")
+                            else not 0 < int(size) <= 3
+                            if op in ("volume", "quality") else size != "0")
                         or "Transfer-Encoding" in self.headers
                         or not self.path.startswith(demo.path)):
                     self.reply(403)
                     return
-                body = self.rfile.read(int(size)) if op in ("pcm", "volume") else b""
+                body = self.rfile.read(int(size)) if op in ("pcm", "volume", "quality") else b""
                 if len(body) != int(size):
                     return self.reply(400)
                 result = demo.request(op, self.client_address[0], self.headers.get("X-Viewer", ""),
@@ -218,6 +229,23 @@ class LanDemo:
                     except Exception:
                         pass
                 return 200, str(value).encode("ascii")
+            if op == "quality":
+                if not self.used or not self.active():
+                    return (403,)
+                try:
+                    value = body.decode("ascii")
+                except UnicodeDecodeError:
+                    return (422,)
+                if value not in LIVE_PROFILES:
+                    return (422,)
+                if self.quality_locked:
+                    return (409,)
+                if self.quality != value:
+                    # Never serve a frame encoded for the previous profile
+                    # while the board is reopening the camera.
+                    self.jpeg = None
+                    self.quality = value
+                return 200, value.encode("ascii")
             if self.signer and self.used and op == "config":
                 if self.signed is None:
                     return (202,)
@@ -245,7 +273,7 @@ class LanDemo:
             self.used = True
             if self.jpeg is None or str(self.seq) == after or self.last_pull - self.produced > 1:
                 return (204,)
-            return 200, self.jpeg, "image/jpeg", self.seq
+            return 200, self.jpeg, "image/jpeg", self.seq, self.quality
 
     @property
     def speaking(self):
@@ -270,9 +298,17 @@ class LanDemo:
         if speaker is not None:
             speaker.stop()
 
-    def publish(self, jpeg):
+    def set_watching(self, watching):
         with self.lock:
-            if self.active() and jpeg and len(jpeg) <= 1024 * 1024:
+            self.quality_locked = bool(watching)
+            if watching and self.quality != "hd":
+                self.jpeg = None
+                self.quality = "hd"
+
+    def publish(self, jpeg, quality="hd"):
+        with self.lock:
+            if (quality == self.quality and self.active() and jpeg
+                    and len(jpeg) <= 2 * 1024 * 1024):
                 self.seq += 1
                 self.produced = time.monotonic()
                 self.jpeg = jpeg
