@@ -42,7 +42,7 @@ python -m spiderman demo
 python -m pip check
 ```
 
-本仓库本轮在 Windows、Python 3.13、含可选主机依赖且可使用 JDK 与 OpenSSL 的环境发现 900 项，896 项通过，4 项因缺少锁定板端 SDK wheel、桌面烟火权重和 YOLOX 权重跳过。仓库不分发这些本机依赖。完整测试发现需要 Pillow、websockets 和安全采集依赖，最小测试环境请安装 `requirements-test.txt`，按可选依赖情况跳过部分用例。`python tools/verify_release.py` 要求干净提交，会检查归档、许可和离线示例。其自动生成的桌灯报告仅覆盖早期合成场景。
+本轮在 Windows、Python 3.13.14 上从公开提交的干净归档中发现 1,070 项测试，1,065 项通过，5 项跳过。跳过项涉及 POSIX 进程通信、Android 传输测试工具链、板端 SDK wheel 和两组桌面检测权重。离线结果只用于验证代码行为。完整测试发现需要 Pillow、websockets 和安全采集依赖，最小测试环境请安装 `requirements-test.txt`，按可选依赖情况跳过部分用例。`python tools/verify_release.py` 要求干净提交，会检查归档、许可和离线示例。其自动生成的桌灯报告仅覆盖早期合成场景。
 
 ## 同一版本的真机复测方法
 
