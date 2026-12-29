@@ -137,6 +137,20 @@ class PetPanel(Panel):
     def _label(self, draw, xy, text, size, fill=WHITE, anchor="mm"):
         draw.text(xy, text, font=self._font(size), fill=fill, anchor=anchor)
 
+    @staticmethod
+    def _fault_mode(monitor):
+        if getattr(monitor, "_wake_resource_fault", False):
+            return "语音资源异常"
+        problem = getattr(monitor, "problem", "")
+        if isinstance(problem, str):
+            if problem.startswith("语音资源释放异常"):
+                return "语音资源异常"
+            if problem.startswith("运行占用标记"):
+                return "运行占用异常"
+            if problem.startswith("相机释放异常"):
+                return "相机释放异常"
+        return "设备资源异常"
+
     def _status(self, link, monitor):
         online = link.connected()
         phase = getattr(link, "phase", "") or ""
@@ -159,7 +173,7 @@ class PetPanel(Panel):
         if not isinstance(purpose, str):
             purpose = "video"
         if getattr(monitor, "fault", None):
-            mode = "语音资源异常" if getattr(monitor, "_wake_resource_fault", False) else "相机释放异常"
+            mode = self._fault_mode(monitor)
         elif getattr(monitor, "private", False):
             mode = "隐私模式"
         elif getattr(monitor, "watch", None):
@@ -215,6 +229,12 @@ class PetPanel(Panel):
             label = "轻点小巡提问"
         elif not status["online"]:
             label = "等待飞书连接"
+        official = status.get("official")
+        if official is not None:
+            if status["ask"]:
+                label = "点按对话"
+            elif official.get("state") in ("unavailable", "fault"):
+                label = "语音暂不可用"
         if status["note"]:
             self._round(draw, (18, 74, 622, 120), 15, CARD_DIM)
             self._label(draw, (320, 97), status["note"], 19, AMBER)
@@ -259,6 +279,22 @@ class PetPanel(Panel):
         if monitor.watch:
             self._label(draw, (596, 102), status["count"], 20, CYAN, "rm")
         self._label(draw, (40, 136), status["note"] or "长按顶部 1 秒退出", 18, MUTED, "lm")
+        official = status.get("official")
+        if official is not None and (status.get("ask") or monitor.watch
+                                     or official.get("state") != "idle"):
+            state = official.get("state")
+            label = {
+                "starting": "取消启动",
+                "active": "结束对话",
+                "stopping": "正在结束",
+                "idle": "点按对话" if status.get("ask") else "对话暂不可用",
+            }.get(state, "语音暂不可用")
+            active = state in ("starting", "active") or status.get("ask")
+            self._round(draw, (188, 202, 452, 252), 25,
+                        "#17384e" if active else CARD_DIM,
+                        "#2b718a" if active else "#31516a")
+            self._label(draw, (320, 227), label, 21,
+                        CYAN if active else MUTED)
         self._draw_privacy_button(draw)
         for zone, box, label in status["actions"]:
             x, y, right, bottom = box
@@ -276,6 +312,9 @@ class PetPanel(Panel):
 
     def _snapshot(self, monitor):
         status = self._status(self._link, monitor)
+        official = self._official_voice(monitor)
+        official_state = (official.get("state") if official is not None
+                          else "idle")
         live = status["live"]
         web = getattr(monitor, "_web_view", False)
         recording = getattr(monitor, "_recording_resources_active", lambda: False)()
@@ -290,6 +329,8 @@ class PetPanel(Panel):
             note = "部分检测不可用，请检查模型"
         if not note and monitor.watch and getattr(monitor.watch, "reference", None) is None:
             note = getattr(monitor.watch, "reason", "")
+        if not note and official is not None and official.get("notice"):
+            note = official["notice"]
         if self.down and self.down[0] == "exit":
             note = "松手取消退出"
         activity = "正在处理"
@@ -321,17 +362,67 @@ class PetPanel(Panel):
                 actions = [("end", "全部停止")]
         if monitor.fault:
             activity = "资源释放异常，请退出检查"
+        elif official_state in ("starting", "active", "stopping"):
+            activity = ("值守 · 对话中" if monitor.watch and official_state == "active"
+                        else "官方语音连接中" if official_state == "starting"
+                        else "官方语音对话中" if official_state == "active"
+                        else "正在结束官方语音")
         width = min(270, 510 // max(1, len(actions)))
         start = 365 - len(actions) * width // 2
         zones = tuple((zone, (start+i*width+3, 368, start+(i+1)*width-3, 440), label)
                       for i, (zone, label) in enumerate(actions))
         ready = not (occupied or monitor.private or monitor.fault)
-        ask = (ready and status["online"] and status["wake"].get("enabled")
-               and status["wake"].get("state") == "idle"
-               and not getattr(monitor, "_wake_input_blocked", lambda: False)())
-        status.update(busy=occupied or bool(monitor.fault), activity=activity,
-                      note=str(note)[:28], actions=zones, ask=bool(ask), settings=ready)
+        legacy_ask = (
+            ready and status["online"] and status["wake"].get("enabled")
+            and status["wake"].get("state") == "idle"
+            and not getattr(monitor, "_wake_input_blocked", lambda: False)()
+        )
+        if official is None:
+            ask = legacy_ask
+        elif official.get("can_toggle"):
+            ask = True
+        else:
+            ask = bool(official.get("fallback") and legacy_ask)
+        busy = (occupied or bool(monitor.fault)
+                or official_state in ("starting", "active", "stopping"))
+        status.update(
+            busy=busy, activity=activity, note=str(note)[:28],
+            actions=zones, ask=bool(ask), official=official,
+            official_state=official_state,
+            settings=bool(
+                ready and official_state not in ("starting", "active", "stopping")
+            ),
+        )
         return status
+
+    @staticmethod
+    def _official_voice(monitor):
+        view = getattr(monitor, "pet_voice_view", None)
+        if not callable(view):
+            return None
+        try:
+            raw = view()
+        except Exception:
+            return {
+                "configured": True, "available": False, "fallback": False,
+                "state": "unavailable", "can_toggle": False,
+                "notice_code": "unavailable", "notice": "官方语音暂不可用",
+            }
+        if not isinstance(raw, dict) or raw.get("configured") is not True:
+            return None
+        state = raw.get("state")
+        if state not in ("idle", "starting", "active", "stopping", "fault",
+                         "failed", "timeout", "unavailable"):
+            state = "unavailable"
+        return {
+            "configured": True,
+            "available": bool(raw.get("available")),
+            "fallback": bool(raw.get("fallback", False)),
+            "state": state,
+            "can_toggle": bool(raw.get("can_toggle")),
+            "notice_code": str(raw.get("notice_code", ""))[:32],
+            "notice": str(raw.get("notice", ""))[:32],
+        }
 
     def show(self, link, monitor, now=None):
         self._link = link
@@ -348,10 +439,18 @@ class PetPanel(Panel):
             self.down = (None, now)
         key = ("pet", status["state"], status["online"], status["mode"], status["activity"],
                status["count"] if monitor.watch else None, status["note"], status["actions"],
-               status["busy"], monitor.private, status["ask"], status["wake"].get("state"))
+               status["busy"], monitor.private, status["ask"], status["wake"].get("state"),
+               status.get("official_state"), (
+                   status["official"].get("can_toggle")
+                   if status.get("official") is not None else None
+               ), (
+                   status["official"].get("notice_code")
+                   if status.get("official") is not None else None
+               ))
         idle = (self.animation_enabled and not self._animation_suspended and now is not None
                 and status["settings"] and status["online"] and not status["note"]
                 and status["wake"].get("state") in ("idle", "disabled")
+                and status.get("official_state", "idle") == "idle"
                 and not getattr(monitor, "_wake_input_blocked", lambda: False)()
                 and not getattr(link, "_audio_busy", False))
         if not idle:
@@ -417,8 +516,14 @@ class PetPanel(Panel):
         pending = self.down and self.down[0] == "ask"
         result = super().touch(monitor, point, now)
         if not point[2] and pending and self.draft is None:
-            if self._snapshot(monitor)["ask"]:
-                monitor.ask_local()
+            snapshot = self._snapshot(monitor)
+            if snapshot["ask"]:
+                if snapshot.get("official") is not None:
+                    toggle = getattr(monitor, "pet_voice_toggle", None)
+                    if callable(toggle):
+                        toggle()
+                else:
+                    monitor.ask_local()
         return result
 
     def _category_hit(self, x, y):
@@ -466,6 +571,10 @@ class PetPanel(Panel):
         for zone, (l, t, r, b), _ in status["actions"]:
             if l <= x <= r and t <= y <= b:
                 return zone
+        if status["busy"]:
+            if status["ask"] and 188 <= x <= 452 and 202 <= y <= 252:
+                return "ask"
+            return None
         if status["ask"] and (35 <= x <= 520 and 82 <= y <= 349
                               or 191 <= x <= 449 and 374 <= y <= 436):
             return "ask"

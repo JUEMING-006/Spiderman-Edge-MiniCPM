@@ -15,6 +15,7 @@ from board.edge.incident_archive import (
     IncidentArchive, record_markers, record_detail_text,
 )
 from board.edge.auto_events import event_summary
+from board.edge.o5_tools import LiveStudioReader
 from board.edge.permissions import Access, Policy
 from board.edge.service import Commands, HistoryCard, Link, Menu, Monitor, private_control
 from spiderman.agent.minicpm import AnomalyObservation
@@ -207,6 +208,54 @@ class AutoMonitorCase(unittest.TestCase):
 
 
 class AutoCaptureNotificationTests(AutoMonitorCase):
+    def test_voice_rechecks_local_alert_after_occlusion_and_history_clear(self):
+        self.auto()
+        self.monitor.detectors = SimpleNamespace(world=object(), people=object())
+        self.watch.status = "疑似遮挡"
+        for gate in self.watch.gates.values():
+            gate.count = 0
+        self.watch.events_override = ("cover",)
+        self.feed()
+        reader = LiveStudioReader(self.home, self.access.binding, "cam1",
+                                  self.monitor.tool_snapshot)
+        for path in ("/device", "/brief"):
+            answer = reader.query(path)
+            self.assertIn("疑似遮挡", answer)
+            self.assertIn("烟火情况未知", answer)
+            self.assertNotIn("未检出烟火", answer)
+        captured = self.monitor.tool_snapshot()["captured_monotonic"]
+        self.monitor._clear_history()
+        self.assertEqual(captured, self.monitor.tool_snapshot()["captured_monotonic"])
+        self.assertNotIn("近两分钟提示", reader.query("/device"))
+        self.assertFalse(self.monitor.tool_snapshot()["recent_signals"])
+        self.assertFalse(self.model.calls)
+
+    def test_local_triage_reuses_original_notice_and_clears_with_watch(self):
+        self.auto()
+        self.watch.events_override = ("cover",)
+        self.feed()
+        self.watch.events_override = ("fire", "smoke")
+        messages = self.feed(now=self.now + 1000)
+        self.assertEqual(1, len(messages))
+        self.assertIn("烟火同时", messages[0])
+        self.assertIn("遮挡", messages[0])
+        self.assertTrue(self.monitor.tool_snapshot()["recent_signals"])
+        self.assertFalse(self.model.calls)
+        self.assertFalse(self.notices)
+        self.monitor.close()
+        self.assertFalse(self.monitor.tool_snapshot().get("recent_signals"))
+
+    def test_trigger_card_preserves_local_context_without_second_message(self):
+        self.auto(capture=True, feishu=True)
+        self.watch.events_override = ("fire", "smoke")
+        self.feed(frame(self.now, hazards=("fire", "smoke")))
+        event = self.active_event()
+        cards = self.event_notices(event.id, "card")
+        self.assertEqual(1, len(cards))
+        self.assertIn("烟火同时", cards[0].payload["elements"][0]["text"]["content"])
+        self.assertFalse(self.model.calls)
+        self.assertFalse(any("烟火同时" in item for item in self.sent))
+
     def test_default_closed_old_grants_never_create_auto_notice_or_model_call(self):
         self.fire(now=self.now)
         self.assertEqual(self.notices, [])

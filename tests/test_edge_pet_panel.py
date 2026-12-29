@@ -3,7 +3,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 try:
     from PIL import Image
@@ -68,6 +68,7 @@ class FakeMonitor:
         self.live = None
         self.request = None
         self.fault = None
+        self.problem = ""
         self.count = 0
         self._private = False
         self._wake_resource_fault = False
@@ -123,6 +124,21 @@ class PetPanelTests(unittest.TestCase):
         self.assertEqual(monitor.asked, 0)
         panel.touch(monitor, (640, 780, False), 10.2)
         self.assertEqual(monitor.asked, 1)
+
+    def test_fault_mode_uses_only_known_short_labels(self):
+        panel, _ = self.panel()
+        link = FakeLink()
+        monitor = FakeMonitor()
+        monitor.fault = True
+        cases = {
+            "相机释放异常，请到现场检查": "相机释放异常",
+            "语音资源释放异常，请到现场检查": "语音资源异常",
+            "运行占用标记已变化，请现场核查": "运行占用异常",
+            "未分类内部故障详情": "设备资源异常",
+        }
+        for problem, expected in cases.items():
+            monitor.problem = problem
+            self.assertEqual(panel._status(link, monitor)["mode"], expected)
 
     def test_pet_requires_uninterrupted_tap_and_online_release(self):
         panel, _ = self.panel()
@@ -343,6 +359,81 @@ class PetPanelTests(unittest.TestCase):
             (root / "pet_bg.jpg").write_bytes(b"broken")
             fallback, _screen = self.panel(asset_dir=root)
             self.assertEqual(fallback._background.size, (640, 480))
+
+    def test_official_voice_tap_is_preferred_even_while_watch_is_active(self):
+        panel, _screen = self.panel()
+        monitor = FakeMonitor()
+        monitor.watch = SimpleNamespace(reference=True, gates={})
+        monitor.pet_voice_view = lambda: {
+            "configured": True,
+            "available": True,
+            "state": "idle",
+            "can_toggle": True,
+            "notice_code": "",
+            "notice": "",
+        }
+        toggle = Mock(return_value=True)
+        monitor.pet_voice_toggle = toggle
+        panel.show(FakeLink(), monitor, now=1.0)
+        self.assertEqual(panel.hit(monitor, 320, 220), "ask")
+        self.assertIsNone(panel.hit(monitor, 325, 122))
+        self.assertIsNone(panel.hit(monitor, 125, 220))
+        panel.touch(monitor, (320, 220, True), 1.1)
+        panel.touch(monitor, (320, 220, False), 1.2)
+        self.assertEqual(monitor.asked, 0)
+        self.assertTrue(toggle.called)
+
+    def test_busy_voice_button_stays_visible_but_cannot_start_when_blocked(self):
+        panel, _ = self.panel()
+        monitor = FakeMonitor()
+        monitor.watch = SimpleNamespace(reference=True, gates={})
+        monitor.pet_voice_view = lambda: {
+            "configured": True, "state": "idle", "can_toggle": False,
+        }
+        draw_label = Mock(wraps=panel._label)
+        panel._label = draw_label
+        panel.show(FakeLink(), monitor, now=1.0)
+        self.assertIn("对话暂不可用", [call.args[2] for call in draw_label.call_args_list])
+        self.assertIsNone(panel.hit(monitor, 320, 220))
+
+    def test_configured_but_unavailable_official_voice_never_falls_back(self):
+        panel, _screen = self.panel()
+        monitor = FakeMonitor()
+        monitor.pet_voice_view = lambda: {
+            "configured": True,
+            "available": False,
+            "state": "unavailable",
+            "can_toggle": False,
+            "notice_code": "resource_busy",
+            "notice": "当前正在使用麦克风或扬声器",
+        }
+        monitor.pet_voice_toggle = lambda: False
+        panel.show(FakeLink(), monitor, now=1.0)
+        self.assertFalse(panel._snapshot(monitor)["ask"])
+        panel.touch(monitor, (320, 220, True), 1.1)
+        panel.touch(monitor, (320, 220, False), 1.2)
+        self.assertEqual(monitor.asked, 0)
+
+    def test_official_voice_state_stops_idle_animation_and_updates_label(self):
+        panel, screen = self.panel()
+        monitor = FakeMonitor()
+        state = {"value": "active"}
+        monitor.pet_voice_view = lambda: {
+            "configured": True,
+            "available": True,
+            "state": state["value"],
+            "can_toggle": True,
+            "notice_code": "",
+            "notice": "",
+        }
+        monitor.pet_voice_toggle = lambda: True
+        panel.show(FakeLink(), monitor, now=1.0)
+        count = len(screen.frames)
+        panel.show(FakeLink(), monitor, now=2.0)
+        self.assertEqual(count, len(screen.frames))
+        state["value"] = "stopping"
+        panel.show(FakeLink(), monitor, now=3.0)
+        self.assertEqual(count + 1, len(screen.frames))
 
 
 class StartupPanelTests(unittest.TestCase):

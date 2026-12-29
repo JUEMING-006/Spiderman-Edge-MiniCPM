@@ -1,6 +1,5 @@
 """Single-shot PineaCAM utility. Only this directory goes to the device."""
 import base64
-from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -15,24 +14,135 @@ BUSY = Path("/maixapp/modelbest/run/busy")
 SOURCE = Path(__file__).with_name("source_id.txt")
 
 
-@contextmanager
-def busy(path):
-    """Never take over a pre-existing marker or clear a replacement."""
-    pid = str(os.getpid()).encode("ascii")
-    with path.open("x+b") as marker:
+class _ExclusiveLease:
+    def __init__(self, path, marker, pid):
+        self.path = path
+        self.marker = marker
+        self.pid = pid
+        self.identity = os.fstat(marker.fileno())
+
+    def valid(self):
+        try:
+            self.marker.seek(0)
+            same_owner = self.marker.read(len(self.pid) + 1) == self.pid
+            path_stat = self.path.lstat()
+            file_stat = os.fstat(self.marker.fileno())
+            return same_owner and _same_identity(path_stat, file_stat)
+        except (AttributeError, OSError, ValueError):
+            return False
+
+    def release(self):
+        """Unlink our marker while its descriptor still proves ownership."""
+        try:
+            if not self.valid():
+                return False
+            if os.name == "posix":
+                # POSIX keeps the inode alive while the descriptor remains
+                # open.  POSIX has no unlink-if-inode primitive, so keep the
+                # check immediately before unlink and never close in between.
+                # Cooperating writers must still honor O_EXCL marker creation.
+                self.path.unlink()
+                return True
+            # Windows cannot unlink an open file.  Keep the original stat and
+            # recheck it after closing to reject an obvious replacement.
+            self.marker.close()
+            if not _same_identity(self.path.lstat(), self.identity):
+                return False
+            if self.path.read_bytes() != self.pid:
+                return False
+            self.path.unlink()
+            return True
+        except (FileNotFoundError, ValueError):
+            return False
+        finally:
+            if not self.marker.closed:
+                self.marker.close()
+
+
+def _same_identity(path_stat, file_stat):
+    same_stat = getattr(os.path, "samestat", None)
+    return (
+        same_stat(path_stat, file_stat) if callable(same_stat)
+        else (path_stat.st_dev, path_stat.st_ino)
+        == (file_stat.st_dev, file_stat.st_ino)
+    )
+
+
+def _discard_created(path, marker):
+    """Remove only the marker created by this failed initialization."""
+    identity = os.fstat(marker.fileno())
+    try:
+        if os.name != "posix":
+            marker.close()
+        try:
+            if _same_identity(path.lstat(), identity):
+                path.unlink()
+        except FileNotFoundError:
+            pass
+    finally:
+        if not marker.closed:
+            marker.close()
+
+
+class _BusyContext:
+    """Own one marker for the full lifetime of a caller's lease.
+
+    A failed release is latched.  Retrying the same context must not look
+    successful merely because a generator-backed context has already closed.
+    """
+
+    def __init__(self, path):
+        self.path = path
+        self.marker = None
+        self.lease = None
+        self.closed = False
+        self.failed = False
+
+    def __enter__(self):
+        if self.marker is not None or self.closed:
+            raise RuntimeError("busy lease cannot be entered twice")
+        pid = str(os.getpid()).encode("ascii")
+        marker = self.path.open("x+b")
         try:
             marker.write(pid)
             marker.flush()
-            yield
-        finally:
-            marker.seek(0)
+            lease = _ExclusiveLease(self.path, marker, pid)
+        except BaseException:
             try:
-                if (marker.read(len(pid) + 1) == pid
-                        and os.path.samestat(path.lstat(), os.fstat(marker.fileno()))):
-                    marker.close()
-                    path.unlink()
-            except FileNotFoundError:
+                _discard_created(self.path, marker)
+            except OSError:
                 pass
+            raise
+        self.marker = marker
+        self.lease = lease
+        return lease
+
+    def __exit__(self, exc_type, exc, traceback):
+        if self.failed:
+            raise OSError("busy marker ownership changed")
+        if self.closed:
+            return False
+        marker = self.marker
+        lease = self.lease
+        try:
+            if lease is not None:
+                if not lease.release():
+                    raise OSError("busy marker ownership changed")
+            elif marker is not None and not marker.closed:
+                marker.close()
+        except OSError:
+            self.closed = True
+            self.failed = True
+            if exc_type is None:
+                raise
+            return False
+        self.closed = True
+        return False
+
+
+def busy(path):
+    """Never take over a pre-existing marker or clear a replacement."""
+    return _BusyContext(path)
 
 
 def capture(task_id, source_id):

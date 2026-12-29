@@ -3,6 +3,7 @@ import json
 import gc
 import os
 from pathlib import Path
+import re
 import signal
 import sys
 import time
@@ -82,6 +83,8 @@ def run():
     from recording_backend import MaixRecordingBackend
     from auto_grants import AutoGrants
     from ui_preferences import UiPreferences
+    from o5_session import OfficialVoiceSession
+    from o5_tools import LiveStudioReader
 
     metrics.mark("modules_ready")
     if leaving():
@@ -161,6 +164,51 @@ def run():
                       wake_vision_release=release_wake_vision,
                       wake_vision_restore=restore_wake_vision,
                       language_model=map_model)
+
+    def official_memory_ok():
+        try:
+            available = None
+            with open("/proc/meminfo", "rb") as handle:
+                for line in handle:
+                    if line.startswith(b"MemAvailable:"):
+                        available = int(line.split()[1]) // 1024
+                        break
+            if available is None:
+                return False
+            cmm = None
+            with open("/proc/ax_proc/mem_cmm_info", "rb") as handle:
+                for line in handle:
+                    match = re.search(rb"remain=(\d+)KB", line)
+                    if match:
+                        cmm = int(match.group(1)) // 1024
+                        break
+            return available >= 160 and cmm is not None and cmm >= 200
+        except (OSError, ValueError):
+            return False
+
+    official_reader = LiveStudioReader(
+        HOME,
+        access.binding,
+        config["source_id"],
+        monitor.tool_snapshot,
+    )
+    monitor.official_voice = OfficialVoiceSession(
+        HOME,
+        snapshot=monitor.tool_snapshot,
+        permitted=lambda: bool(
+            not monitor.private
+            and not monitor.fault
+            and not access.error
+            and link.connected()
+            and monitor.lease_owner is not None
+        ),
+        memory_ok=official_memory_ok,
+        reader=official_reader,
+        metrics=metrics,
+    )
+    if not monitor.official_voice.recover_stale():
+        monitor.fault = True
+        monitor.problem = "旧语音资源清理异常，请到现场检查"
     metrics.mark("monitor_ready")
 
     def make_panel():

@@ -533,6 +533,7 @@ class AutoEvent:
     safe_recapture_at: int | None = None
     safe_recapture_observed_ms: int | None = None
     analysis_pending: bool = False
+    trigger_hint: str = field(default="", repr=False)
     deliveries: dict = field(
         default_factory=lambda: {name: DeliveryState() for name in DELIVERY_CHANNELS}
     )
@@ -2035,6 +2036,8 @@ def _card_summary(event, *, update=False, extra=""):
         lines.append("火焰候选已消退，仍需人工核实。")
     else:
         lines.append("检测到疑似火焰，请立即核实现场。")
+    if isinstance(event, AutoEvent) and event.trigger_hint:
+        lines.append("触发时回看两分钟 · " + event.trigger_hint + "。")
     if _get(event, "safe_recapture_used"):
         lines.append("使用补采图 · " + _short_stamp(_get(event, "safe_recapture_observed_ms")))
     lines.append(event_analysis_text(event))

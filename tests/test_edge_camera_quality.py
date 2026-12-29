@@ -166,7 +166,10 @@ class ProfileSwitchTests(unittest.TestCase):
         with self.assertRaises(OSError):
             monitor._open_camera(LIVE_FHD)
         self.assertTrue(monitor.fault)
-        self.assertIsNone(monitor.cam)
+        # A failed release cannot prove the old camera is closed. Keep its
+        # owner and camera references so a later close can retry safely.
+        self.assertIsNotNone(monitor.owner)
+        self.assertIsNotNone(monitor.cam)
         self.assertIsNone(monitor._open_camera(LIVE_FHD))
         self.assertEqual(opened, ["hd"])
 

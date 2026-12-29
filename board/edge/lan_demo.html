@@ -291,6 +291,11 @@ async function begin(key){
   try{
     const r=await request("claim",key);
     el("pin").value="";
+    if(r.status===409){
+      finish("松果正在对话");
+      el("note").textContent="结束板端对话后，请从飞书重新打开「看现场」。";
+      return;
+    }
     if(r.status===403){
       clearTimeout(timer);active=false;el("start").disabled=false;
       el("state").textContent="验证码错误或已失效";return;

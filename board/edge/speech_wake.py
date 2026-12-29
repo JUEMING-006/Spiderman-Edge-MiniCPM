@@ -187,6 +187,16 @@ class MaixSpeechRuntime:
             self._thread.start()
             return True
 
+    def request_stop(self):
+        """Signal the listener to leave without waiting for hardware teardown."""
+        with self._lifecycle_lock:
+            if self._thread is None:
+                return True
+            self._stop_event.set()
+            self._listen_event.set()
+            self._reply_event.set()
+            return True
+
     def stop(self, timeout_s=12.0):
         if type(timeout_s) not in (int, float) or not 0 <= timeout_s <= 20:
             raise ValueError("invalid stop timeout")

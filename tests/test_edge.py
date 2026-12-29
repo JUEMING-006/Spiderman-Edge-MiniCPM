@@ -329,6 +329,8 @@ class EdgeTests(unittest.TestCase):
             self.assertTrue({"main.py", "lan_probe.py", "web_server.py", "web_auth.py",
                              "telemetry.py", "auto_events.py", "auto_policy.py", "announcer.py",
                              "startup_panel.py", "pet_panel.py", "ui_preferences.py",
+                             "o5_session.py", "o5_tools.py", "o5_watchdog.py",
+                             "security_validate.py", "studio_analysis.py",
                              "spiderman/notifications/feishu_web.py"} <= set(z.namelist()))
             self.assertEqual(z.read("icon.png"), Path("board/edge/icon.png").read_bytes())
             self.assertEqual(z.read("lan_probe.html"), Path("board/edge/lan_probe.html").read_bytes())

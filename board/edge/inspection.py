@@ -83,7 +83,8 @@ class Inspection:
         return self.job is not None or bool(self.worker and self.worker.is_alive())
 
     def ready(self, m):
-        return bool(m.access and m._photo_allowed() and m._web_online()
+        return bool(not m._official_voice_busy() and m.access and m._photo_allowed()
+                    and m._web_online()
                     and m.watch is None and m.live is None and m.request is None and not m._web_view)
 
     def prompt(self, m, summary, prior, at, seconds=90):
@@ -106,6 +107,10 @@ class Inspection:
             return
         if self.busy():
             m.send("上一轮巡检正在处理，请稍候。")
+            return
+        if m._official_voice_busy():
+            self.pending = None
+            m.send("官方语音运行中，请先结束对话。")
             return
         if not self.ready(m):
             self.pending = None

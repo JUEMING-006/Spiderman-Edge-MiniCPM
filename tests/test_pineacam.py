@@ -91,7 +91,8 @@ board.main()
         self.maix.camera.Camera.assert_not_called()
         self.busy.unlink()
         self.camera.close.side_effect = lambda: self.busy.write_text("new-owner")
-        board.capture("owner-change", SOURCE)
+        with self.assertRaisesRegex(OSError, "ownership"):
+            board.capture("owner-change", SOURCE)
         self.assertEqual(self.busy.read_text(), "new-owner")
 
     def test_open_failure_and_timeout_allow_retry(self):

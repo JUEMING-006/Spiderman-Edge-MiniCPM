@@ -78,12 +78,16 @@ class LanDemo:
         self.grant = self
         self.closed = threading.Event()
         self.lock = threading.RLock()
+        self._stop_lock = threading.Lock()
         self.audio_lock = threading.Lock()
+        self._stopping_audio = []
+        self._server_closed = False
         self.pin = f"{secrets.randbelow(1000000):06d}"
         self.path = "/show/" + secrets.token_urlsafe(18) + "/"
         self.tries = 0
         self.viewer = self.token = None
         self.used = False
+        self._claim_paused = False
         self.jpeg = None
         self.seq = 0
         self.produced = self.last_pull = 0
@@ -215,6 +219,19 @@ class LanDemo:
     def active(self):
         return self.used and self.available()
 
+    def unclaimed(self, *, pause=False):
+        """Serialize the local voice reservation with the first web claim."""
+        with self.lock:
+            if self.viewer is not None or self.used or self.closed.is_set():
+                return False
+            if pause:
+                self._claim_paused = True
+            return True
+
+    def resume_claim(self):
+        with self.lock:
+            self._claim_paused = False  # Keep the original PIN and deadline.
+
     def _serve(self):
         try:
             with self.server:
@@ -231,7 +248,8 @@ class LanDemo:
         except Exception:
             self.signed = False
 
-    def stop(self):
+    def request_stop(self):
+        """Make the session unavailable without waiting for hardware teardown."""
         with self.lock:
             self.closed.set()
             self.jpeg = self.pin = self.token = None
@@ -241,12 +259,41 @@ class LanDemo:
             speaker, self.speaker = self.speaker, None
             listener, self.listener = self.listener, None
             self.audio_direction = None
-        if speaker:
-            speaker.stop()
-        if listener:
-            listener.stop()
-        if self.thread.ident is None:
-            self.server.server_close()
+            if speaker is not None:
+                self._stopping_audio.append(speaker)
+            if listener is not None:
+                self._stopping_audio.append(listener)
+        return True
+
+    def finish_stop(self):
+        """Stop retained audio workers and close an unstarted server socket."""
+        with self._stop_lock:
+            with self.lock:
+                pending = tuple(self._stopping_audio)
+                self._stopping_audio.clear()
+            failed = []
+            for worker in pending:
+                try:
+                    if worker.stop() is False:
+                        failed.append(worker)
+                except Exception:
+                    failed.append(worker)
+            if failed:
+                with self.lock:
+                    self._stopping_audio[:0] = failed
+            ok = not failed
+            if self.thread.ident is None and not self._server_closed:
+                try:
+                    self.server.server_close()
+                    self._server_closed = True
+                except Exception:
+                    ok = False
+            return ok
+
+    def stop(self):
+        """Compatibility entry point: request shutdown and finish synchronously."""
+        requested = self.request_stop()
+        return bool(requested and self.finish_stop())
 
     def _request_audio(self, op, peer, key, after, turn, body):
         """Serialize direction changes without holding the page lock in stop()."""
@@ -336,6 +383,8 @@ class LanDemo:
             if not self.available() or not key or not key.isascii():
                 return (403,)
             if op == "claim" and self.viewer is None:
+                if self._claim_paused:
+                    return (409,)
                 if not secrets.compare_digest(key, self.pin):
                     self.tries += 1
                     if self.tries >= 3:

@@ -13,6 +13,7 @@ from zipfile import ZipFile
 
 from board.edge.permissions import Access, Policy
 from board.edge.recording import RecordingArtifact, RecordingController
+from board.edge.lan_demo import LanDemo
 from board.edge.lan_voice import AUDIO_TRANSPORT, H5Signer, pcm
 from board.edge.service import Commands, Link, Monitor
 from board.edge.command_agent import AgentAction
@@ -614,6 +615,48 @@ class DemoTests(unittest.TestCase):
         self.key = key.decode()
         self.m.step(lambda: 1000)
 
+    def _pending_voice_test(self):
+        from tests.test_edge_o5_integration import FakeOfficial
+        self.m.official_voice = FakeOfficial()
+        self.m.signer = Mock()
+        self.m.menu = Mock()
+        self.m.show_status()
+        self.demo = self.m._pending_demo
+        self.assertIsNotNone(self.demo)
+        return self.demo.pin
+
+    def test_unused_menu_invite_survives_voice_without_blocking_button(self):
+        pin = self._pending_voice_test()
+        deadline = self.demo.deadline
+        self.assertTrue(self.m.pet_voice_view()["can_toggle"])
+        self.assertTrue(self.m.pet_voice_toggle())
+        self.m.step(lambda: 1000)
+        self.assertEqual("active", self.m.pet_voice_view()["state"])
+        self.assertEqual(409, self.http("claim", pin)[0])
+        self.assertIsNone(self.demo.viewer)
+        self.assertFalse(self.demo.used)
+        self.assertTrue(self.m.pet_voice_toggle())
+        self.m.step(lambda: 1100)
+        self.assertEqual(deadline, self.demo.deadline)
+        self.assertEqual(200, self.http("claim", pin)[0])
+        self.assertFalse(self.m.pet_voice_toggle())
+        self.assertEqual(0, self.cam.opens)
+
+    def test_viewer_winning_race_between_tap_and_start_keeps_page(self):
+        pin = self._pending_voice_test()
+        self.assertTrue(self.m.pet_voice_toggle())
+        self.assertEqual(200, self.http("claim", pin)[0])
+        self.m.step(lambda: 1000)
+        self.assertEqual(0, self.m.official_voice.starts)
+        self.assertIs(self.m.live, self.demo)
+
+    def test_failed_voice_start_does_not_freeze_invitation(self):
+        pin = self._pending_voice_test()
+        self.m.official_voice.start = lambda: False
+        self.assertTrue(self.m.pet_voice_toggle())
+        self.m.step(lambda: 1000)
+        self.assertEqual(200, self.http("claim", pin)[0])
+
     def test_direct_view_folds_and_ends_on_original_menu_only(self):
         self._open_menu_view()
         self.link.deliver_one(*self.link.outbox.get_nowait())
@@ -892,3 +935,79 @@ class DemoTests(unittest.TestCase):
             self.link.video("oc_other", artifact, still_fresh=lambda: True).status,
             "failed")
         self.assertEqual(self.link.output.send_video.call_count, 1)
+
+    def test_lan_demo_stop_request_is_nonblocking_until_finish(self):
+        class Audio:
+            def __init__(self, events, name):
+                self.events = events
+                self.name = name
+                self.calls = 0
+
+            def stop(self):
+                self.calls += 1
+                self.events.append(self.name)
+
+        events = []
+        demo = LanDemo()
+        speaker = Audio(events, "speaker")
+        listener = Audio(events, "listener")
+        demo.speaker = speaker
+        demo.listener = listener
+
+        self.assertTrue(demo.request_stop())
+
+        self.assertTrue(demo.closed.is_set())
+        self.assertIsNone(demo.speaker)
+        self.assertIsNone(demo.listener)
+        self.assertEqual([], events)
+
+        self.assertTrue(demo.finish_stop())
+        self.assertEqual(["speaker", "listener"], events)
+        self.assertEqual((1, 1), (speaker.calls, listener.calls))
+
+    def test_lan_demo_finish_stop_retains_failed_audio_for_retry(self):
+        class Audio:
+            def __init__(self):
+                self.calls = 0
+                self.fail = True
+
+            def stop(self):
+                self.calls += 1
+                if self.fail:
+                    raise OSError("synthetic audio stop failure")
+
+        demo = LanDemo()
+        speaker = Audio()
+        demo.speaker = speaker
+        self.assertTrue(demo.request_stop())
+
+        self.assertFalse(demo.finish_stop())
+        self.assertIn(speaker, demo._stopping_audio)
+
+        speaker.fail = False
+        self.assertTrue(demo.finish_stop())
+        self.assertEqual(2, speaker.calls)
+        self.assertEqual([], demo._stopping_audio)
+
+    def test_monitor_close_releases_camera_before_lan_demo_audio_join(self):
+        events = []
+
+        class CameraOwner:
+            def __exit__(self, *_args):
+                events.append("camera.exit")
+
+        class Speaker:
+            def stop(self):
+                events.append("speaker.stop")
+
+        demo = LanDemo()
+        demo.speaker = Speaker()
+        self.m.live = demo
+        self.m.owner = CameraOwner()
+        self.m.cam = object()
+
+        self.m.close()
+
+        self.assertEqual(["camera.exit", "speaker.stop"], events)
+        self.assertIsNone(self.m.live)
+        self.assertIsNone(self.m._closing_live)

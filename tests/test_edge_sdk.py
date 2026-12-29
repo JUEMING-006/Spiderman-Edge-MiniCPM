@@ -55,7 +55,7 @@ import sys, json
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 sys.path[:0] = [str(Path.cwd()), str(Path.cwd() / 'edge-im.zip')]
-import service, live, camera_watch, permissions, panel
+import service, live, camera_watch, permissions, panel, o5_session, o5_tools, o5_watchdog
 assert hasattr(permissions, "Access")
 from spiderman.notifications.feishu_sdk import _event_handler, _output
 

@@ -85,10 +85,7 @@ MiniCPM 只能返回摘要、可能原因、检查步骤和不确定原因。它
 
 ## 与官方资料的关系
 
-项目当前运行的是自建 Python 智能体框架，没有把 O5/CPM Harness 作为依赖。官方 PineCAM
-手册中的 MAP API、自定义 HTTP 工具和 Streamable HTTP MCP 工具契约可作为后续兼容接口参考。
-未来可以把只读安全快照暴露为独立工具，但当前没有修改板端 Harness 配置，也不能声称已经
-运行在 O5 Harness 上。
+电脑侧监测由自建 Python 框架完成。松果 CAM 的[官方语音入口](models/o5-integration.md)可只读查询已经配对的电脑最近一份报告的时间和风险统计，不能通过语音下发检查命令。
 
 ## 不在最小版本中
 
