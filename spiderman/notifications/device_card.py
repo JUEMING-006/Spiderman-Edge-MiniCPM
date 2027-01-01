@@ -7,9 +7,10 @@ binding. Device tokens and management secrets are never accepted by this
 module.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 import re
+import textwrap
 
 from .feishu_input import _identifier, _object, _timestamp
 
@@ -40,7 +41,7 @@ _DEVICE_ACTIONS = frozenset({
     "智能分析", "查看分析", "返回详情", "开启提醒", "关闭提醒",
     "选择设备", "立即检查", "移除电脑", "确认移除", "取消移除",
 })
-_DEVICE_ID = re.compile(r"pc-[0-9a-f]{8}\Z")
+_DEVICE_ID = re.compile(r"(?:pc|win)-[0-9a-f]{8}\Z")
 _CARD_CODE = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
 _BEIJING = timezone(timedelta(hours=8))
 
@@ -48,6 +49,7 @@ _STATUS_TEXT = {
     "online": "在线",
     "offline": "离线",
     "unknown": "状态未知",
+    "direct": "直查",
 }
 _FINDING_TEXT = {
     "never": "尚未检查",
@@ -55,6 +57,12 @@ _FINDING_TEXT = {
     "clean": "规则检查未见异常",
     "unknown": "部分项目未能采集，待核实",
     "timeout": "检查超时，结果未知",
+}
+_DIRECT_ERROR_TEXT = {
+    "denied": "权限不足或未获授权",
+    "identity": "身份或证书校验失败",
+    "unreachable": "无法连接电脑，结果未知",
+    "invalid": "返回数据无效，结果未知",
 }
 _BUTTON_TEXT = {
     "选择设备": "详情", "返回详情": "详情", "立即检查": "检查",
@@ -64,10 +72,7 @@ _BUTTON_TEXT = {
     "添加电脑": "添加", "允许接入": "允许", "返回菜单": "菜单",
     "上一页": "上页", "下一页": "下页",
 }
-_SAFETY_NOTE = "仅读取已配对电脑的状态，不修改防火墙。"
-_PAIRING_NOTE = (
-    "只允许自己刚刚启动的电脑。关闭脚本可停止上报。"
-)
+_PAIRING_NOTE = "只允许自己正在操作的电脑。"
 
 
 @dataclass(frozen=True)
@@ -89,6 +94,9 @@ class DeviceRow:
     explanation: str = ""
     alerts: bool = False
     fresh: bool = False
+    direct: bool = False
+    error: str = ""
+    expired: bool = False
 
 
 @dataclass(frozen=True)
@@ -103,6 +111,10 @@ class DeviceView:
     pairing_expires_ms: int = 0
     approved: bool = False
     updated_ms: int = 0
+
+    @property
+    def pages(self):
+        return max(1, (len(self.rows) + DEVICE_PAGE_SIZE - 1) // DEVICE_PAGE_SIZE)
 
     @classmethod
     def list_view(cls, rows=(), *, page=0, updated_ms=0):
@@ -146,19 +158,6 @@ class DeviceCallback:
     revision: int
 
 
-@dataclass(frozen=True)
-class _NormalizedView:
-    kind: str
-    rows: tuple
-    selected: DeviceRow | None
-    page: int
-    pages: int
-    candidate: str
-    pairing_expires_ms: int
-    approved: bool
-    updated_ms: int
-
-
 def _plain(text):
     return {"tag": "plain_text", "content": text}
 
@@ -177,38 +176,48 @@ def _nonnegative_int(value):
     return type(value) is int and value >= 0
 
 
-def _safe_label(value):
+def _clean_text(value, error, limit):
     if not isinstance(value, str):
-        raise ValueError("invalid device label")
+        raise ValueError(error)
     clean = "".join(char if char.isprintable() else " " for char in value)
     clean = " ".join(clean.split())
-    if not clean:
-        return "未命名电脑"
-    if len(clean) > MAX_LABEL_CHARS:
-        return clean[:MAX_LABEL_CHARS - 1] + "…"
+    if len(clean) > limit:
+        return clean[:limit - 1] + "…"
     return clean
+
+
+def device_label(value):
+    return _clean_text(value, "invalid device label", MAX_LABEL_CHARS) or "未命名电脑"
 
 
 def _safe_note(value):
-    if not isinstance(value, str):
-        raise ValueError("invalid device note")
-    clean = "".join(char if char.isprintable() else " " for char in value)
-    clean = " ".join(clean.split())
-    if len(clean) > MAX_NOTE_CHARS:
-        return clean[:MAX_NOTE_CHARS - 1] + "…"
-    return clean
+    return _clean_text(value, "invalid device note", MAX_NOTE_CHARS)
 
 
-def _format_time(value):
+def _wrap_plain(text, width=52):
+    lines = textwrap.wrap(
+        text,
+        width=width,
+        break_long_words=True,
+        break_on_hyphens=False,
+    )
+    return "\n".join(lines) if lines else ""
+
+
+def _format_time(value, pattern="%m-%d %H:%M:%S"):
     if not _nonnegative_int(value):
         raise ValueError("invalid timestamp")
     if value == 0:
         return "未记录"
     try:
         return datetime.fromtimestamp(value / 1000, tz=_BEIJING).strftime(
-            "%m-%d %H:%M:%S")
+            pattern)
     except (OverflowError, OSError, ValueError):
         raise ValueError("invalid timestamp") from None
+
+
+def _format_short_time(value):
+    return _format_time(value, "%m-%d %H:%M")
 
 
 def _validate_row(row):
@@ -216,7 +225,11 @@ def _validate_row(row):
         raise ValueError("invalid device row")
     if not isinstance(row.device_id, str) or not _DEVICE_ID.fullmatch(row.device_id):
         raise ValueError("invalid device id")
-    _safe_label(row.label)
+    if type(row.direct) is not bool:
+        raise ValueError("invalid device source")
+    if row.direct != row.device_id.startswith("win-"):
+        raise ValueError("invalid direct device")
+    device_label(row.label)
     _safe_note(row.note)
     if (not isinstance(row.readings, tuple) or len(row.readings) not in (0, 1, 5)
             or not all(isinstance(value, str) and len(value) <= 600 for value in (
@@ -226,6 +239,18 @@ def _validate_row(row):
         raise ValueError("invalid device switches")
     if row.status not in _STATUS_TEXT:
         raise ValueError("invalid device status")
+    if type(row.expired) is not bool:
+        raise ValueError("invalid device expiry")
+    if row.error not in ("", *_DIRECT_ERROR_TEXT):
+        raise ValueError("invalid device error")
+    if row.direct:
+        if (row.status != "direct" or row.last_heartbeat_ms != 0
+                or row.alerts or row.explanation):
+            raise ValueError("invalid direct device fields")
+        if row.finding == "events":
+            raise ValueError("invalid direct device finding")
+    elif row.status == "direct" or row.error or row.expired:
+        raise ValueError("unexpected direct device fields")
     if row.finding not in _FINDING_TEXT and row.finding != "events":
         raise ValueError("invalid device finding")
     if not _nonnegative_int(row.last_heartbeat_ms):
@@ -254,7 +279,7 @@ def _normalize_rows(rows):
         seen.add(row.device_id)
     return tuple(sorted(
         rows,
-        key=lambda row: (_safe_label(row.label).casefold(), row.device_id),
+        key=lambda row: (device_label(row.label).casefold(), row.device_id),
     ))
 
 
@@ -275,14 +300,10 @@ def _normalize_view(view):
             raise ValueError("list view has unexpected fields")
         if not _nonnegative_int(view.page):
             raise ValueError("invalid device page")
-        pages = max(1, (len(rows) + DEVICE_PAGE_SIZE - 1) // DEVICE_PAGE_SIZE)
-        if view.page >= pages:
+        view = replace(view, rows=rows)
+        if view.page >= view.pages:
             raise ValueError("device page out of range")
-        return _NormalizedView(
-            kind=view.kind, rows=rows, selected=None, page=view.page,
-            pages=pages, candidate="", pairing_expires_ms=0,
-            approved=False, updated_ms=view.updated_ms,
-        )
+        return view
 
     if rows or type(view.page) is not int or view.page != 0:
         raise ValueError("non-list view has unexpected rows or page")
@@ -294,11 +315,7 @@ def _normalize_view(view):
         _validate_row(view.selected)
         if view.kind == "analysis" and not view.selected.explanation:
             raise ValueError("analysis page requires a result")
-        return _NormalizedView(
-            kind=view.kind, rows=(), selected=view.selected, page=0,
-            pages=1, candidate="", pairing_expires_ms=0,
-            approved=False, updated_ms=view.updated_ms,
-        )
+        return view
 
     if (view.selected is not None
             or not isinstance(view.candidate, str)
@@ -308,12 +325,7 @@ def _normalize_view(view):
             or view.pairing_expires_ms == 0):
         raise ValueError("invalid pairing view")
     _format_time(view.pairing_expires_ms)
-    return _NormalizedView(
-        kind="pairing", rows=(), selected=None, page=0, pages=1,
-        candidate=view.candidate,
-        pairing_expires_ms=view.pairing_expires_ms,
-        approved=view.approved, updated_ms=view.updated_ms,
-    )
+    return view
 
 
 def _finding_text(row):
@@ -323,29 +335,98 @@ def _finding_text(row):
     return _FINDING_TEXT[row.finding]
 
 
+def _needs_attention(row):
+    if row.direct:
+        return bool(
+            row.error
+            or row.expired
+            or row.finding == "unknown"
+            or (row.last_check_ms and not row.fresh)
+        )
+    return bool(
+        row.status in ("offline", "unknown")
+        or row.finding in ("events", "unknown", "timeout")
+        or row.finding_count
+    )
+
+
+def _metric_block(caption, cells=()):
+    block = {
+        "tag": "div",
+        "text": _plain(_wrap_plain(caption)),
+    }
+    if cells:
+        block["fields"] = [
+            {"is_short": True, "text": _plain(cell)}
+            for cell in cells
+        ]
+    return block
+
+
+def _direct_list_summary(row):
+    if len(row.readings) != 5:
+        return ""
+    return _wrap_plain(" · ".join(row.readings[1:4]))
+
+
 def _row_text(row):
+    label = device_label(row.label)
+    if row.direct:
+        lines = [
+            label,
+            _direct_state(row),
+        ]
+        summary = _direct_list_summary(row)
+        if summary:
+            lines.append(summary)
+        return "\n".join(lines)
     status = _STATUS_TEXT[row.status]
     finding = _finding_text(row)
     if row.last_check_ms and not row.fresh and row.finding in ("events", "clean", "unknown"):
-        finding = "上次 · " + finding
+        finding = "上次检查：" + finding
     if row.alerts:
         status += " · 提醒已开"
-    return f"{_safe_label(row.label)} · {status}\n{finding}"
+    return f"{label} · {status}\n{finding}"
 
 
-def _list_summary(rows):
+def _direct_state(row, *, detail=False):
+    stamp = _format_short_time(row.last_check_ms) if row.last_check_ms else ""
+    if row.error:
+        parts = ["检查失败：" + _DIRECT_ERROR_TEXT[row.error]]
+        if stamp:
+            parts.append("上次成功 " + stamp)
+        if row.expired:
+            parts.append("已过期")
+        return "\n".join(parts)
+    if row.last_check_ms:
+        if row.expired:
+            return f"上次检查已过期\n检查于 {stamp}"
+        if row.finding == "unknown":
+            return f"部分指标未获取，待核实\n检查于 {stamp}"
+        if detail:
+            return f"最近检查成功\n检查于 {stamp}"
+        return f"最近检查 {stamp}"
+    if row.finding == "unknown":
+        return "指标未知，待核实"
+    return "尚未检查"
+
+
+def _list_summary(rows, attention):
     if not rows:
-        return "尚未添加电脑\n点「添加」，再在电脑双击 Connect.cmd。"
-    online = sum(row.status == "online" for row in rows)
-    offline = sum(row.status == "offline" for row in rows)
-    unknown = sum(row.status == "unknown" for row in rows)
-    summary = f"在线 {online} 台  ·  离线 {offline} 台"
-    if unknown:
-        summary += f"  ·  未知 {unknown} 台"
+        return "还没有电脑\n完成授权后，这里会显示电脑状态。"
+    summary = f"{len(rows)} 台电脑"
+    if attention:
+        summary += f" · {attention} 台需关注"
     return summary
 
 
 def _row_actions(row):
+    if row.direct:
+        return [
+            ("选择设备", row.device_id),
+            ("立即检查", row.device_id),
+            ("移除电脑", row.device_id),
+        ]
     actions = [("选择设备", row.device_id)]
     if row.status == "online" and row.finding != "pending":
         actions.append(("立即检查", row.device_id))
@@ -376,6 +457,13 @@ def _ordered_actions(view):
 
     if view.kind == "detail":
         row = view.selected
+        if row.direct:
+            return (
+                ("立即检查", row.device_id),
+                ("刷新状态", ""),
+                ("返回列表", ""),
+                ("移除电脑", row.device_id),
+            )
         if row.readings:
             actions = []
             if row.status == "online" and row.finding != "pending":
@@ -400,9 +488,13 @@ def _ordered_actions(view):
 
 
 def _button(command, device_id, code, revision):
+    button_type = {
+        "立即检查": "primary",
+        "确认移除": "danger",
+    }.get(command)
     return {
         "tag": "button",
-        **({"type": "primary"} if command == "立即检查" else {}),
+        **({"type": button_type} if button_type else {}),
         "text": _plain(_BUTTON_TEXT[command]),
         "value": {
             "version": DEVICE_VERSION,
@@ -429,13 +521,13 @@ def _action_groups(actions, code, revision, *, columns=3):
 
 def _report_elements(row):
     historical = not row.fresh or row.finding in ("pending", "timeout")
-    stamp = _format_time(row.last_check_ms)
+    stamp = _format_short_time(row.last_check_ms)
     level = row.level if row.level in ("高优先级", "需关注", "未见规则异常", "信息不足") else "信息不足"
     if row.finding_count:
         level += f" · {row.finding_count} 项待核实"
     if historical:
-        level = "上次检查 · " + level
-    blocks = [_heading(level)]
+        level = "上次检查：" + level
+    blocks = [{"tag": "div", "text": _plain(level)}]
     if row.finding in ("pending", "timeout"):
         blocks.insert(0, {"tag": "div", "text": _plain(_finding_text(row))})
     elif row.note.startswith("电脑当前离线"):
@@ -444,20 +536,22 @@ def _report_elements(row):
         blocks.append({"tag": "div", "text": _plain(row.details)})
     if row.advice:
         blocks.append(_note(row.advice))
-    blocks.append(_note(f"采样于 {stamp} · 北京时间"))
+    if row.last_check_ms:
+        blocks.append(_note(f"检查于 {stamp}"))
     blocks.append({"tag": "hr"})
     if len(row.readings) == 5:
         caption, *cells = row.readings
-        blocks.append({
-            "tag": "div", "text": _plain(caption),
-            "fields": [{"is_short": True, "text": _plain(cell)} for cell in cells],
-        })
+        if not row.fresh:
+            caption = "上次检查：" + caption
+        blocks.append(_metric_block(caption, cells))
     else:
-        blocks.append({"tag": "div", "text": _plain(row.readings[0])})
+        blocks.append(_metric_block(row.readings[0]))
     return blocks
 
 
 def _detail_elements(row, actions, code, revision):
+    if row.direct:
+        return _direct_elements(row, actions, code, revision)
     blocks = []
     if row.readings:
         blocks.extend(_report_elements(row))
@@ -476,8 +570,39 @@ def _detail_elements(row, actions, code, revision):
         blocks.append(_note(("提醒已开" if row.alerts else "提醒已关") +
                             " · 订阅仅在本次连接有效\n仅报新异常，每台 5 分钟最多 1 条"))
     blocks.extend(_action_groups(other, code, revision, columns=2))
-    heartbeat = (_format_time(row.last_heartbeat_ms) if row.last_heartbeat_ms else "未记录")
-    blocks.append(_note(f"{row.device_id} · 心跳 {heartbeat}"))
+    if row.last_heartbeat_ms:
+        blocks.append(_note(
+            f"最近在线 {_format_short_time(row.last_heartbeat_ms)}"))
+    return blocks
+
+
+def _direct_elements(row, actions, code, revision):
+    blocks = [
+        _heading("检查状态"),
+        {"tag": "div", "text": _plain(_direct_state(row, detail=True))},
+    ]
+    if row.error:
+        blocks.append(_note("连接失败可点「检查」重试"))
+    elif not row.last_check_ms:
+        blocks.append(_note("点「检查」获取电脑读数"))
+    blocks.append({"tag": "hr"})
+    if len(row.readings) == 5:
+        caption = (
+            "上次读数"
+            if not row.fresh or row.error or row.expired
+            else row.readings[0] or "电脑读数"
+        )
+        blocks.append(_metric_block(caption, row.readings[1:]))
+    elif row.last_check_ms:
+        blocks.append(_note("暂无缓存指标，点「检查」获取。"))
+    if row.note:
+        note = _safe_note(row.note)
+        if not (row.expired and "过期" in note):
+            blocks.append(_note(_wrap_plain(note)))
+    primary = [a for a in actions if a[0] == "立即检查"]
+    other = [a for a in actions if a not in primary]
+    blocks.extend(_action_groups(primary, code, revision, columns=2))
+    blocks.extend(_action_groups(other, code, revision, columns=3))
     return blocks
 
 
@@ -488,7 +613,7 @@ def device_allowed_actions(view):
 
 
 def _analysis_elements(row):
-    blocks = [_note(f"{_safe_label(row.label)} · {_format_time(row.last_check_ms)}")]
+    blocks = [_note(f"{device_label(row.label)} · {_format_time(row.last_check_ms)}")]
     # Only these locally assigned headings can be styled. Model values stay plain.
     summary, *parts = row.explanation.splitlines() or ["分析未完成"]
     blocks.append({"tag": "div", "text": _plain(summary)})
@@ -496,7 +621,7 @@ def _analysis_elements(row):
     for part in parts:
         prefix, sep, value = part.partition(" · ")
         if sep and prefix in headings:
-            blocks.append(_heading(prefix))
+            blocks.append({"tag": "div", "text": _plain(prefix)})
             part = value
         blocks.append({"tag": "div", "text": _plain(part)})
     blocks.extend(({"tag": "hr"}, _note("仅供参考 · 3 分钟后自动收起")))
@@ -522,29 +647,29 @@ def device_card(view, *, code, revision):
     elements = []
     if normalized.kind == "list":
         title = "工作室电脑安全"
-        template = "blue"
-        elements.append({
-            "tag": "div",
-            "text": _plain(_list_summary(normalized.rows)),
-        })
         start = normalized.page * DEVICE_PAGE_SIZE
         visible = normalized.rows[start:start + DEVICE_PAGE_SIZE]
-        if normalized.updated_ms and visible:
-            stamp = f"更新于 {_format_time(normalized.updated_ms)}"
-            if normalized.pages > 1:
-                stamp += f" · 第 {normalized.page+1}/{normalized.pages} 页"
-            elements.append(_note(stamp))
+        attention = sum(_needs_attention(row) for row in normalized.rows)
+        template = "orange" if attention else "blue"
+        elements.append({
+            "tag": "div",
+            "text": _plain(_list_summary(normalized.rows, attention)),
+        })
+        if normalized.pages > 1:
+            elements.append(_note(
+                f"第 {normalized.page + 1}/{normalized.pages} 页"
+            ))
         for row in visible:
             elements.append({"tag": "hr"})
-            elements.append({"tag": "div", "text": _plain(_row_text(row))})
-            checked = _format_time(row.last_check_ms) if row.last_check_ms else "未记录"
-            elements.append(_note(f"{row.device_id} · 检查 {checked}"))
+            elements.append({
+                "tag": "div",
+                "text": _plain(_row_text(row)),
+            })
             elements.extend(_action_groups(_row_actions(row), code, revision))
         global_actions = [a for a in actions if not a[1]]
         if visible:
             elements.append({"tag": "hr"})
         elements.extend(_action_groups(global_actions, code, revision))
-        elements.append(_note(_SAFETY_NOTE))
 
     elif normalized.kind == "analysis":
         title, template = "MiniCPM 分析", "blue"
@@ -553,8 +678,10 @@ def device_card(view, *, code, revision):
 
     elif normalized.kind == "detail":
         row = normalized.selected
-        title = f"{_safe_label(row.label)} · {_STATUS_TEXT[row.status]}"
+        title = device_label(row.label)
         template = {"需关注": "orange", "高优先级": "red"}.get(row.level, "blue")
+        if row.direct:
+            template = "orange" if _needs_attention(row) else "blue"
 
         elements.extend(_detail_elements(row, actions, code, revision))
 
@@ -562,16 +689,22 @@ def device_card(view, *, code, revision):
         title = "添加电脑"
         template = "blue"
         if normalized.approved:
-            instructions = f"{normalized.candidate} · 已允许\n等待电脑完成连接…"
+            instructions = "新电脑已允许\n等待电脑完成连接…"
         elif normalized.candidate:
-            instructions = (f"{normalized.candidate} 请求接入\n"
+            instructions = ("新电脑请求接入\n"
                             "核对电脑窗口的名称，确认一致后点「允许」。")
         else:
             instructions = ("等待电脑连接\n"
-                            "连接同一 Wi-Fi，在电脑双击 Connect.cmd。\n"
+                            "请在电脑上完成接入授权。\n"
                             "找到电脑后，这张卡片会自动更新。")
         elements.append({"tag": "div", "text": _plain(
-            instructions + f"\n有效期至 {_format_time(normalized.pairing_expires_ms)}")})
+            instructions +
+            f"\n有效期至 {_format_short_time(normalized.pairing_expires_ms)}")})
+        if normalized.candidate:
+            elements.append({
+                "tag": "div",
+                "text": _plain(normalized.candidate),
+            })
         elements.extend(_action_groups(actions, code, revision))
         elements.append({"tag": "div", "text": _plain(_PAIRING_NOTE)})
 
@@ -579,15 +712,24 @@ def device_card(view, *, code, revision):
         title = "确认移除电脑"
         template = "red"
         selected = normalized.selected
-        elements.extend((
-            {"tag": "div", "text": _plain(
-                f"确认移除以下电脑？\n{_safe_label(selected.label)} · "
-                f"{selected.device_id}\n移除后设备令牌立即失效，需要重新配对。")},
-            _note("60 秒后自动收起，超时不会移除电脑。"),
-            *_action_groups(actions, code, revision),
-            {"tag": "div", "text": _plain(
-                "此操作只撤销设备令牌，不会关闭摄像头、修改防火墙或执行设备命令。")},
-        ))
+        name = device_label(selected.label)
+        if selected.direct:
+            elements.extend((
+                {"tag": "div", "text": _plain(
+                    f"确认移除 {name}？\n"
+                    "移除后需要重新授权才能再查。")},
+                _note("电脑端授权需另行撤销。\n"
+                      "60 秒后自动收起，超时不会移除电脑。"),
+                *_action_groups(actions, code, revision),
+            ))
+        else:
+            elements.extend((
+                {"tag": "div", "text": _plain(
+                    f"确认移除 {name}？\n"
+                    "移除后设备令牌立即失效，需要重新配对。")},
+                _note("60 秒后自动收起，超时不会移除电脑。"),
+                *_action_groups(actions, code, revision),
+            ))
 
     return {
         "config": {"update_multi": True, "enable_forward": False},

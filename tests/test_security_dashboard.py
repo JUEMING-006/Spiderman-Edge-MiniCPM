@@ -49,9 +49,11 @@ class DashboardTests(TestCase):
         self.console.model = self.model
         self.console.open("om_pc")
         self.take()
+        self.assertFalse(self.server.running)
+        self.console.handle("添加电脑")
+        self.assertEqual(self.take().kind, "pairing")
         self.store = self.server.store
-        grant = self.server.create_pairing()
-        self.pc = self.store.enroll(grant["code"], label="private-label", agent_version="lan-agent-v1",
+        self.pc = self.store.enroll(self.console._pairing[0], label="private-label", agent_version="lan-agent-v1",
                                      capabilities=["security.check"], remote_ip="127.0.0.1")["device_id"]
         self.initial = snapshot(self.root, self.now-30000, 75)
         self.report = snapshot(self.root, self.now, 95.4, (12345, 52341))

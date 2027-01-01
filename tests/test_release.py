@@ -17,6 +17,14 @@ class ReleaseTests(unittest.TestCase):
             archive.writestr(name, payload)
             check_archive(archive)
 
+    def test_only_reviewed_windows_setup_script_and_no_keys(self):
+        name = "tools/WindowsReadOnly.ps1"
+        self.check_entry(name, (ROOT / name).read_bytes())
+        with self.assertRaises(ValueError):
+            self.check_entry("tools/other.ps1")
+        with self.assertRaises(ValueError):
+            self.check_entry(name, b"-----BEGIN " + b"PRIVATE KEY-----")
+
     def test_allow_source_and_public_marker(self):
         for name in ("spiderman/app/lamp.py", "spiderman/app/media.html", "README.md", ".gitignore", "examples/marker.ppm"):
             self.check_entry(name)

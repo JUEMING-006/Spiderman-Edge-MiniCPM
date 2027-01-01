@@ -21,6 +21,7 @@ if __package__:
     from .auto_policy import AutoPolicy
     from .auto_events import AutoEvents, AutoNotice, event_summary, event_analysis_text, event_recapture_text
     from .lan_demo import LanDemo
+    from .live import wifi_address
     from .feishu_voice import decode_voice
     from .command_agent import AgentAction, AGENT_COMMAND_ACTIONS
     from .inspection import Inspection, is_inspection
@@ -40,6 +41,7 @@ else:
     from auto_policy import AutoPolicy
     from auto_events import AutoEvents, AutoNotice, event_summary, event_analysis_text, event_recapture_text
     from lan_demo import LanDemo
+    from live import wifi_address
     from feishu_voice import decode_voice
     from command_agent import AgentAction, AGENT_COMMAND_ACTIONS
     from inspection import Inspection, is_inspection
@@ -300,10 +302,12 @@ class Commands:
                             app_id=config["app_id"], max_age_ms=min(30000, config["max_event_age_ms"]))
         self.started = started
         self.last_at = 0
-        self.db = sqlite3.connect(database)
+        self.db = sqlite3.connect(database, timeout=0.2)
         self.db.execute("CREATE TABLE IF NOT EXISTS seen(key TEXT PRIMARY KEY, at INTEGER NOT NULL)")
         self.db.execute("CREATE TABLE IF NOT EXISTS voice_claims("
                         "key TEXT PRIMARY KEY, at INTEGER NOT NULL, status TEXT NOT NULL)")
+        self._db_thread = threading.get_ident()
+        self._audio_updates = Queue(8)
 
     def take_audio(self, payload, now):
         """Validate and claim one private Feishu voice message, at most once."""
@@ -321,6 +325,7 @@ class Commands:
                 return None
             key = sha256((self.scope.chat_id + "/" + mid).encode()).hexdigest()
             with self.db:
+                self.db.execute("DELETE FROM voice_claims WHERE at < ?", (now - 86400000,))
                 inserted = self.db.execute(
                     "INSERT OR IGNORE INTO voice_claims VALUES (?,?,'unknown')",
                     (key, created)).rowcount
@@ -334,11 +339,27 @@ class Commands:
         if not isinstance(key, str) or status not in (
                 "played", "denied", "expired", "busy", "failed", "offline", "unsupported"):
             return
+        if threading.get_ident() != self._db_thread:
+            # SQLite belongs to the command loop. Never retry a voice message
+            # if its final receipt could not be persisted.
+            try:
+                self._audio_updates.put_nowait((key, status))
+            except Full:
+                pass
+            return
         try:
             with self.db:
                 self.db.execute("UPDATE voice_claims SET status=? WHERE key=?", (status, key))
         except Exception:
             pass
+
+    def flush_audio(self):
+        for _ in range(self._audio_updates.maxsize):
+            try:
+                item = self._audio_updates.get_nowait()
+            except Empty:
+                return
+            self.mark_audio(*item)
 
     def take(self, payload, now, *, sent=None, epoch=None, event_cards=None, history=None,
              device_binding=None):
@@ -405,6 +426,8 @@ class Commands:
                 mid, at, text = private_text(payload, now_ms=now, **self.binding)
                 if text in ACCESS_BUTTONS:
                     text = "权限设置"
+                elif text == "设备安全中心":
+                    text = "设备安全"
         except (ValueError, PermissionError):
             return None
         if at < self.started:
@@ -459,6 +482,8 @@ class Monitor:
         self._tool_snapshot = {}
         self._private_latch = False
         self._close_cleanup_pending = False
+        self._cleanup_retries = 0
+        self._cleanup_retry_at = None
         self._wake_started = False
         self._wake_vision_released = False
         self._wake_resource_fault = False
@@ -2203,6 +2228,9 @@ class Monitor:
             notice = self.auto_events.notice_card(
                 event.id, code, permitted=lambda eid=event.id: self._auto_event_permitted(eid, "feishu_card"))
             if notice is not None and self._send_auto_notice(notice):
+                for old_id in tuple(self._auto_codes):
+                    if self.auto_events.get(old_id) is None:
+                        self._auto_codes.pop(old_id, None)
                 self._auto_codes[event.id] = code
         # Feishu photo: same event ID, same trigger JPEG, independently tracked.
         allowed, reason = decisions["feishu"]
@@ -3419,8 +3447,12 @@ class Monitor:
 
         if cleanup_failed:
             self.fault = True
+            if self._cleanup_retries < 2:
+                self._cleanup_retry_at = time.monotonic() + (2, 10)[self._cleanup_retries]
         else:
             self._close_cleanup_pending = False
+            self._cleanup_retry_at = None
+            self._cleanup_retries = 0
             self._release_lease_if_idle()
         if self.private:
             self._publish_tool_snapshot(force_privacy=True)
@@ -4035,7 +4067,7 @@ class Monitor:
         time.sleep(0.45)
         return bool(keep())
 
-    def play_voice_message(self, pcm, created, expires):
+    def play_voice_message(self, pcm, created, expires, *, current=lambda: True):
         """Play one bounded Feishu voice message through the shared speaker."""
         if not isinstance(pcm, bytes) or not 0 < len(pcm) <= 10 * 16000 * 2:
             return "unsupported"
@@ -4077,7 +4109,7 @@ class Monitor:
                 except Exception:
                     return "failed"
             touched = True
-            if not self._stream_pcm(audio, pcm, lambda: not (
+            if not self._stream_pcm(audio, pcm, lambda: current() and not (
                     self._official_voice_busy()
                     or self._official_requested or self._cleanup_in_progress()
                     or self.private or self.fault or self.live is not None
@@ -4681,6 +4713,18 @@ class Monitor:
 
     def step(self, clock):
         now = clock()
+        if self._close_cleanup_pending and self.fault:
+            # Retry only teardown. Never clear a fault, restart hardware, or
+            # take ownership of a replaced marker on a timer.
+            if (self._cleanup_retry_at is not None
+                    and time.monotonic() >= self._cleanup_retry_at
+                    and self._lease_identity_valid()):
+                self._cleanup_retry_at = None
+                self._cleanup_retries += 1
+                if self.metrics is not None:
+                    self.metrics.count("resource_cleanup_retry")
+                self.close()
+            return
         if not self._enforce_lease_identity():
             return
         if self.security_console is not None:
@@ -5134,6 +5178,15 @@ class Monitor:
         except Exception:
             pass
 
+    def _measure_watch_frame(self, sample):
+        timings = getattr(sample, "timings", None)
+        if self.metrics is None or not isinstance(timings, dict):
+            return
+        for key in ("read_ms", "detect_ms", "encode_ms", "stats_ms", "color_ms"):
+            value = timings.get(key)
+            if type(value) in (int, float) and 0 <= value < math.inf:
+                self.metrics.observe("watch_" + key, value)
+
     def _step_watch(self, clock):
         try:
             sample = self._read_camera(WATCH)
@@ -5156,6 +5209,7 @@ class Monitor:
             return
         detection_monotonic = time.monotonic()
         self._measure_voice_watch(detection_monotonic)
+        self._measure_watch_frame(sample)
         detection_wall_ms = int(self.wall_clock())
         self.count = (len(boxes) if self.detectors and self.detectors.people is not None
                       and getattr(sample, "people_available", True)
@@ -5351,10 +5405,31 @@ class Monitor:
                 self._cancel_photo("拍照超时，未发送图片。")
 
 
+def _uses_wifi(conn):
+    # A USB, Ethernet or unidentifiable socket stays under SDK supervision.
+    try:
+        return conn.local_address[0] == wifi_address()
+    except (AttributeError, IndexError, TypeError, OSError, ValueError, ImportError):
+        return False
+
+
+def _wifi_state(path=Path("/sys/class/net/wlan0/operstate")):
+    try:
+        state = path.read_bytes().strip()
+    except OSError:
+        return None
+    return {b"up": "up", b"down": "down"}.get(state)
+
+
 class Link:
     """Keep network work off the camera loop. Never replay across a disconnect."""
-    def __init__(self, chat, agent=None, security_console=None):
+    def __init__(self, chat, agent=None, security_console=None, *, metrics=None):
         self.chat = chat
+        self.metrics = metrics
+        self._state_lock = threading.RLock()
+        self._overloaded = False
+        self._offline_since = None
+        self._next_card_sweep = 0
         self.agent = agent
         self.security_console = security_console
         self.agent_results = Queue(8)
@@ -5369,6 +5444,7 @@ class Link:
         self.phase = "正在加载飞书组件"
         self.reason = "loading"
         self._offline_cleaned = False
+        self._failed_notices = []
         self.started = time.monotonic()
         self.sdk_ms = self.online_ms = None
         self.sent_menu = None
@@ -5381,15 +5457,106 @@ class Link:
         self._video_lock = threading.Lock()
 
     def connected(self):
-        return bool(self.output and not self.failed and self.output.is_connected())
+        return bool(self.output and not self.failed and not self._overloaded
+                    and self.output.is_connected())
+
+    def _count(self, key):
+        if self.metrics is not None:
+            self.metrics.count(key)
+
+    async def _watch_wifi(self, ws, conn, sleep):
+        """Run on the SDK loop. Only the SDK may open the replacement socket."""
+        if not _uses_wifi(conn):
+            return
+        first = previous = None
+        while True:
+            await sleep(1)
+            if ws._conn is not conn or self.output.reconnecting or self.failed:
+                return
+            now = time.monotonic()
+            if _wifi_state() != "down":
+                first = previous = None
+                continue
+            if previous is None or now - previous > 2:
+                first = now
+            previous = now
+            if now - first < 3:
+                continue
+            # Invalidate queued work before recv() wakes up. The SDK's
+            # subsequent disconnect callback is idempotent for this epoch.
+            self._disconnected()
+            self._count("feishu_wifi_loss")
+            ws.wifi_lost = True
+            try:
+                conn.transport.abort()
+            except (AttributeError, RuntimeError, OSError):
+                self._count("feishu_wifi_close_fallback")
+                await conn.close()
+            return
+
+    def _disconnected(self):
+        # The SDK first closes its socket, then announces reconnect. Mark
+        # offline before awaiting that close, and invalidate only once.
+        with self._state_lock:
+            if self.output.reconnecting:
+                return
+            self.output.reconnecting = True
+            self.output.disconnects += 1
+            self._failed_notices.extend(self._discard_pending())
+            self._offline_since = time.monotonic()
+            self._count("feishu_outages")
+            if self.reason == "online":
+                self.reason, self.phase = "disconnected", "飞书掉线，正在重连"
+
+    def _reconnected(self, at=None):
+        with self._state_lock:
+            self.output.reconnected_at = time.time_ns() // 1_000_000 if at is None else at
+            if self._offline_since is not None and self.metrics is not None:
+                self.metrics.observe("feishu_outage", (time.monotonic() - self._offline_since) * 1000)
+            self._offline_since = None
+            self._count("feishu_recoveries")
+            self.output.reconnecting = False
+
+    async def _recover_transport(self, retry, exhausted, sleep):
+        # Keep the SDK's own retry policy. A finite retry budget can expire
+        # inside its receive task while the foreground loop still runs.
+        delay = 5
+        while True:
+            try:
+                await retry()
+                return
+            except exhausted:
+                self._count("feishu_retry_exhausted")
+                self.phase, self.reason = "飞书掉线，正在重连", "retry_wait"
+                await sleep(delay)
+                delay = min(60, delay * 2)
+            except Exception:
+                self.failed = True
+                self.reason, self.phase = "connect_failed", "飞书连接失败，请检查配置"
+                raise
+
+    def _overflow(self):
+        # A lost message might have been a stop request. Fail closed for
+        # this generation, without permanently disabling a healthy socket.
+        self._overloaded = True
+        self._count("feishu_queue_full")
+
+    def _sweep_cards(self, now):
+        with self._state_lock:
+            for key, item in tuple(self.event_cards.items()):
+                if item["expires"] <= now:
+                    self.event_cards.pop(key, None)
+            self._next_card_sweep = now + 30
 
     def receive(self, payload):
-        if self.connected():
+        with self._state_lock:
+            if not self.connected():
+                return False
             try:
                 self.inbox.put_nowait((self.output.disconnects, payload))
                 return True
             except Full:
-                self.failed = True
+                self._overflow()
         return False
 
     def receive_button(self, payload):
@@ -5448,15 +5615,26 @@ class Link:
         return {"type": "info", "content": "请求已收到，请以私聊回复为准"}
 
     def send(self, text):
-        if self.connected():
+        with self._state_lock:
+            if not self.connected():
+                return False
             try:
                 self.outbox.put_nowait((self.output.disconnects, time.monotonic(), text))
                 return True
             except Full:
-                self.failed = True
+                self._overflow()
         return False
 
     def notice(self, item):
+        with self._state_lock:
+            # Bound deferred notice settlement by the existing outbox capacity.
+            if (isinstance(item, AutoNotice) and self._failed_notices
+                    and len(self._failed_notices) + self.outbox.qsize()
+                    >= self.outbox.maxsize):
+                return False
+            return self._enqueue_notice(item)
+
+    def _enqueue_notice(self, item):
         if not self.connected():
             return False
         try:
@@ -5493,7 +5671,7 @@ class Link:
             self.outbox.put_nowait((self.output.disconnects, time.monotonic(), item))
             return True
         except Full:
-            self.failed = True
+            self._overflow()
             return False
 
     def photo(self, jpeg, permitted):
@@ -5501,7 +5679,8 @@ class Link:
             self.last_photo = {"status": "failed", "reason": "disconnected"}
             return
         self.last_photo = {"status": "pending"}
-        self.send((jpeg, permitted))
+        if not self.send((jpeg, permitted)):
+            self.last_photo = {"status": "failed", "reason": "queue_unavailable"}
 
     def video(self, chat_id, artifact, *, still_fresh):
         """Upload one already validated recording to the bound private chat.
@@ -5510,9 +5689,12 @@ class Link:
         Dynamic authorization is checked before reading, before upload and
         before sending the media message through the Feishu adapter.
         """
+        generation = getattr(self.output, "disconnects", None)
+
         def fresh():
             try:
-                return bool(self.connected() and still_fresh() is True)
+                return bool(self.connected() and still_fresh() is True
+                            and generation == self.output.disconnects)
             except Exception:
                 return False
 
@@ -5600,10 +5782,16 @@ class Link:
                 return
             if receipt.status == "accepted":
                 if isinstance(code, str) and code and item.event_id:
-                    self.event_cards[code] = {
-                        "message_id": receipt.message_id, "event": item.event_id,
-                        "generation": generation, "expires": time.monotonic() + 900,
-                    }
+                    with self._state_lock:
+                        if not valid():
+                            return
+                        self.event_cards.pop(code, None)
+                        if len(self.event_cards) >= 128:
+                            self.event_cards.pop(next(iter(self.event_cards)))
+                        self.event_cards[code] = {
+                            "message_id": receipt.message_id, "event": item.event_id,
+                            "generation": generation, "expires": time.monotonic() + 900,
+                        }
                 if events is not None and not update:
                     try:
                         events.mark_delivery(item.event_id, "feishu_text", "skipped",
@@ -5708,10 +5896,14 @@ class Link:
                     and self.status_message_id
                     and callable(getattr(self.output, "update_card", None))):
                 updated = self.output.update_card(self.status_message_id, card)
+                if not valid():
+                    return
                 if getattr(updated, "status", None) == "accepted":
                     receipt = updated
             if receipt is None:
                 receipt = self.output.send_card(self.chat, card)
+                if not valid():
+                    return
                 if (receipt.status == "accepted" and item.version in ("edge-v2", "edge-v3")
                         and isinstance(receipt.message_id, str) and receipt.message_id):
                     self.status_message_id = receipt.message_id
@@ -5732,6 +5924,8 @@ class Link:
             if (item.patch and self.status_message_id
                     and callable(getattr(self.output, "update_card", None))):
                 updated = self.output.update_card(self.status_message_id, card)
+                if not valid():
+                    return
                 if getattr(updated, "status", None) == "accepted":
                     receipt = updated
                 elif getattr(updated, "status", None) == "unknown":
@@ -5741,6 +5935,8 @@ class Link:
                     return
             if receipt is None:
                 receipt = self.output.send_card(self.chat, card)
+                if not valid():
+                    return
                 if (receipt.status == "accepted" and isinstance(receipt.message_id, str)
                         and receipt.message_id):
                     self.status_message_id = receipt.message_id
@@ -5778,6 +5974,8 @@ class Link:
             if (item.patch and item.message_id
                     and callable(getattr(self.output, "update_card", None))):
                 updated = self.output.update_card(item.message_id, card)
+                if not valid():
+                    return
                 if getattr(updated, "status", None) == "accepted":
                     receipt = updated
                     patched = True
@@ -5790,6 +5988,8 @@ class Link:
                     return
             if receipt is None:
                 receipt = self.output.send_card(self.chat, card)
+                if not valid():
+                    return
             resolved_id = (receipt.message_id
                            or (item.message_id if patched else ""))
             if (receipt.status == "accepted" and valid()
@@ -5825,7 +6025,9 @@ class Link:
         # The 1.9.0 SDK retries silently. Surface only a stage and error class,
         # never connection URLs, request headers, payloads or exception text.
         import lark_oapi as lark
+        import asyncio
         from lark_oapi.api.im import v1 as im
+        from lark_oapi.ws.exception import ServerUnreachableException
         from spiderman.notifications.feishu_sdk import _event_handler, _output
 
         self.sdk_ms = round((time.monotonic() - self.started) * 1000)
@@ -5834,6 +6036,35 @@ class Link:
         link = self
 
         class Socket(lark.ws.Client):
+            wifi_task = None
+            wifi_lost = False
+
+            async def _disconnect(self):
+                link._disconnected()
+                if self.wifi_task is not None:
+                    self.wifi_task.cancel()
+                    self.wifi_task = None
+                await super()._disconnect()
+
+            async def _try_connect(self, cnt):
+                # Give Wi-Fi a chance to return before consuming an SDK
+                # retry. Never block the camera loop or change SDK backoff.
+                if self.wifi_lost:
+                    self.wifi_lost = False
+                    for _ in range(30):
+                        if _wifi_state() != "down":
+                            break
+                        await asyncio.sleep(1)
+                return await super()._try_connect(cnt)
+
+            async def _reconnect(self):
+                if self._reconnect_count == 0:
+                    link.failed = True
+                    link.phase, link.reason = "飞书重连已禁用", "reconnect_disabled"
+                    return
+                await link._recover_transport(
+                    super()._reconnect, ServerUnreachableException, asyncio.sleep)
+
             def _get_conn_url(self):
                 link.stage = "auth"
                 url = super()._get_conn_url()
@@ -5854,16 +6085,7 @@ class Link:
                     link.online_ms = round((time.monotonic() - link.started) * 1000)
                 link.reason = "online"
                 link.phase = "正在恢复飞书连接"
-
-        def disconnected():
-            self.output.reconnecting = True
-            self.output.disconnects += 1
-            if self.reason == "online":
-                self.reason, self.phase = "disconnected", "飞书掉线，正在重连"
-
-        def reconnected():
-            self.output.reconnected_at = time.time_ns() // 1_000_000
-            self.output.reconnecting = False
+                self.wifi_task = asyncio.create_task(link._watch_wifi(self, self._conn, asyncio.sleep))
 
         handler = _event_handler(lark, self.receive, on_button=self.receive_button)
         client = (lark.Client.builder().app_id(config["app_id"]).app_secret(config["secret"])
@@ -5872,7 +6094,7 @@ class Link:
                         log_level=lark.LogLevel.CRITICAL, event_handler=handler)
         self.output = _output(client, im)
         self.output.is_connected = lambda: not self.output.reconnecting and socket._conn is not None
-        socket.on_reconnecting, socket.on_reconnected = disconnected, reconnected
+        socket.on_reconnecting, socket.on_reconnected = self._disconnected, self._reconnected
         socket.start()
 
     def start(self, config):
@@ -5890,21 +6112,63 @@ class Link:
         for target in (connect, self.deliver):
             threading.Thread(target=target, daemon=True).start()
 
-    def poll(self, commands, monitor, now):
-        online = self.connected()
-        changed = self.output and self.generation != self.output.disconnects
-        if changed:
-            self.generation = self.output.disconnects
-            self.event_cards.clear()
-            self.sent_history = None
-        # Clean up once per outage, including a reconnect between two polls.
-        if changed or (not online and not self._offline_cleaned):
+    def _discard_pending(self):
+        # Called under the producer lock. No network retries or old media
+        # references should survive until the next successful connection.
+        notices = []
+        for queue in (self.inbox, self.outbox, self.agent_results):
+            while True:
+                try:
+                    entry = queue.get_nowait()
+                    if queue is self.outbox and isinstance(entry[2], AutoNotice):
+                        notices.append(entry)
+                except Empty:
+                    break
+        return notices
+
+    def _sync_connection(self, monitor, now):
+        with self._state_lock:
+            discarded, self._failed_notices = self._failed_notices, []
+            overflow = self._overloaded
+            if overflow:
+                self.output.disconnects += 1
+                self.output.reconnected_at = max(self.output.reconnected_at, now)
+            online = self.connected()
+            changed = self.output and self.generation != self.output.disconnects
+            if changed:
+                self.generation = self.output.disconnects
+            cleanup = overflow or (changed and online) or (not online and not self._offline_cleaned)
+            if changed or cleanup:
+                self.event_cards.clear()
+                self.sent_menu = self.sent_history = self.status_message_id = None
+                if not online:
+                    discarded.extend(self._discard_pending())
+                if self.last_photo.get("status") == "pending":
+                    self.last_photo = {"status": "failed", "reason": "disconnected"}
+            self._offline_cleaned = not online
+        # Never hold the producer lock during resource teardown.
+        for generation, _, item in discarded:
+            self._deliver_auto_notice(generation, lambda: False, item)
+        if cleanup:
             if self.security_console is not None:
-                self.security_console.disconnect()
+                try:
+                    self.security_console.disconnect()
+                except Exception:
+                    self._count("feishu_console_cleanup_failed")
             monitor.close()
-        self._offline_cleaned = not online
+        if overflow:
+            with self._state_lock:
+                self._overloaded = False
+        return online
+
+    def poll(self, commands, monitor, now):
+        online = self._sync_connection(monitor, now)
+        if isinstance(commands, Commands) and not commands._audio_updates.empty():
+            commands.flush_audio()
         if not online:
             return
+        if time.monotonic() >= self._next_card_sweep:
+            self._sweep_cards(time.monotonic())
         if self.security_console is not None:
             self.security_console.connect_generation(self.generation)
         self._drain_agent(monitor, now, commands)
@@ -5912,7 +6176,19 @@ class Link:
             generation, payload = self.inbox.get_nowait()
         except Empty:
             return
-        if self.output.disconnects == generation:
+        try:
+            self._process_command(commands, monitor, now, generation, payload)
+        except sqlite3.Error:
+            # Lost ordering/deduplication can conceal an emergency stop.
+            # Invalidate the entire backlog before accepting fresh commands.
+            self._count("feishu_store_failed")
+            with self._state_lock:
+                self._overloaded = True
+            self._sync_connection(monitor, now)
+            self.send("指令记录异常，已请求停止。请核对设备状态。")
+
+    def _process_command(self, commands, monitor, now, generation, payload):
+        if self.connected() and self.generation == generation == self.output.disconnects:
             commands.started = max(commands.started, self.output.reconnected_at)
             sent = self.sent_menu
             audio = commands.take_audio(payload, now)
@@ -5923,10 +6199,16 @@ class Link:
                         self.send("上一条语音还在播放，请稍后再发。")
                     else:
                         self._audio_busy = True
-                        threading.Thread(
-                            target=self._deliver_audio,
-                            args=(monitor, commands, audio, generation),
-                            name="edge-feishu-voice", daemon=True).start()
+                        try:
+                            threading.Thread(
+                                target=self._deliver_audio,
+                                args=(monitor, commands, audio, generation),
+                                name="edge-feishu-voice", daemon=True).start()
+                        except (RuntimeError, OSError):
+                            self._audio_busy = False
+                            commands.mark_audio(audio[0], "failed")
+                            self._count("feishu_worker_failed")
+                            self.send("设备忙，语音未播放。")
                 return
             text = commands.take(payload, now, epoch=monitor.menu_epoch,
                                  sent=sent if sent and sent.generation == generation else None,
@@ -5938,6 +6220,8 @@ class Link:
                                  device_binding=(
                                      self.security_console.binding_for_generation(generation)
                                      if self.security_console is not None else None))
+            if not self.connected() or self.output.disconnects != generation:
+                return
             header = payload.get("header") if isinstance(payload, dict) else None
             from_card = (isinstance(header, dict)
                          and header.get("event_type") == "card.action.trigger")
@@ -5949,6 +6233,10 @@ class Link:
             elif text == "设备安全" and self.security_console is not None and not monitor.private:
                 self.security_console.open(sent.message_id if from_card and sent else self.status_message_id)
             elif isinstance(text, SecurityCommand):
+                if monitor.private:
+                    if self.security_console is not None:
+                        self.security_console.disconnect()
+                    return
                 if self.security_console is not None and text.command == "返回菜单":
                     self.security_console.dismiss()
                     monitor.show_status(patch=True)
@@ -5973,7 +6261,8 @@ class Link:
                 generation, action = self.agent_results.get_nowait()
             except Empty:
                 break
-            if generation != self.generation or not self.connected():
+            if (not self.connected() or generation != self.generation
+                    or generation != self.output.disconnects):
                 continue
             monitor.run_agent_action(action, now, actor=commands.scope.actor)
 
@@ -5987,9 +6276,15 @@ class Link:
                 return
             self._agent_busy = True
         generation = self.generation
-        context = monitor.agent_context()
-        threading.Thread(target=self._plan_agent, args=(text, context, generation),
-                         name="edge-natural-language", daemon=True).start()
+        try:
+            context = monitor.agent_context()
+            threading.Thread(target=self._plan_agent, args=(text, context, generation),
+                             name="edge-natural-language", daemon=True).start()
+        except (RuntimeError, OSError):
+            with self._agent_lock:
+                self._agent_busy = False
+            self._count("feishu_worker_failed")
+            self.send("设备忙，自然语言指令未执行。")
 
     def _plan_agent(self, text, context, generation):
         try:
@@ -6007,14 +6302,22 @@ class Link:
     def _deliver_audio(self, monitor, commands, item, generation):
         key, mid, created, file_key, duration, expires = item
         status = "failed"
+        def current():
+            return self.connected() and self.output.disconnects == generation
+
         try:
-            if (not self.connected() or self.output.disconnects != generation
-                    or not callable(getattr(self.output, "download_audio", None))):
+            if not current() or not callable(getattr(self.output, "download_audio", None)):
                 status = "offline"
             else:
                 data = self.output.download_audio(mid, file_key)
+                if not current():
+                    status = "offline"
+                    return
                 pcm = decode_voice(data, duration)
-                status = monitor.play_voice_message(pcm, created, expires)
+                if not current():
+                    status = "offline"
+                    return
+                status = monitor.play_voice_message(pcm, created, expires, current=current)
                 if status not in ("played", "denied", "expired", "busy", "unsupported"):
                     status = "failed"
         except Exception:
@@ -6023,7 +6326,9 @@ class Link:
             commands.mark_audio(key, status)
             with self._audio_lock:
                 self._audio_busy = False
-            if status == "played":
+            if not current():
+                pass
+            elif status == "played":
                 self.send("语音消息已播放。")
             elif status in ("denied", "busy"):
                 self.send("语音消息未播放：请先授权喊话、结束现场查看/自动分析后再试。")

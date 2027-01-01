@@ -70,6 +70,9 @@ class DeviceCardTests(unittest.TestCase):
         self.assertEqual(card["header"]["title"]["content"], "工作室电脑安全")
         self.assertTrue(all(node["tag"] == "plain_text"
                             for node in _text_nodes(card)))
+        rendered = "\n".join(node["content"] for node in _text_nodes(card))
+        self.assertNotIn("更新于", rendered)
+        self.assertIn("第 2/2 页", rendered)
 
         buttons = _buttons(card)
         self.assertEqual(
@@ -110,6 +113,11 @@ class DeviceCardTests(unittest.TestCase):
                           button["value"]["device"]) for button in _buttons(first)]
         self.assertIn(("下一页", ""), first_actions)
         self.assertNotIn(("上一页", ""), first_actions)
+        first_text = "\n".join(
+            node["content"] for node in _text_nodes(first)
+        )
+        self.assertIn("第 1/2 页", first_text)
+        self.assertNotIn("更新于", first_text)
 
     def test_offline_and_pending_never_offer_a_duplicate_check(self):
         for row in (self.rows[1], self.rows[4]):
@@ -162,20 +170,58 @@ class DeviceCardTests(unittest.TestCase):
         })
         self.assertTrue(all(node["tag"] == "plain_text"
                             for node in _text_nodes(detail_card)))
+        self.assertNotIn(
+            selected.device_id,
+            "\n".join(node["content"] for node in _text_nodes(detail_card)),
+        )
 
         pairing = DeviceView.pairing_view(1766673500000, updated_ms=1766673080000)
         pairing_card = device_card(pairing, code="fixture_device_code", revision=3)
         self.assertEqual(device_allowed_actions(pairing), {("返回列表", "")})
-        rendered = json.dumps(pairing_card, ensure_ascii=False)
-        self.assertIn("Connect.cmd", rendered)
+        rendered = "\n".join(node["content"] for node in _text_nodes(pairing_card))
+        self.assertIn("等待电脑连接", rendered)
+        self.assertIn("请在电脑上完成接入授权", rendered)
+        self.assertNotIn("Connect.cmd", rendered)
+        self.assertNotIn("脚本", rendered)
         for old in ("配对码", "--pair", "PowerShell", "http://"):
             self.assertNotIn(old, rendered)
-        candidate = DeviceView.pairing_view(1766673500000, candidate="电脑-0123456789")
+        candidate_id = "电脑-ABCDEF0123"
+        candidate = DeviceView.pairing_view(
+            1766673500000, candidate=candidate_id
+        )
         self.assertIn(("允许接入", ""), device_allowed_actions(candidate))
-        approved = DeviceView.pairing_view(1766673500000, candidate="电脑-0123456789", approved=True)
+        candidate_card = device_card(
+            candidate, code="fixture_device_code", revision=3
+        )
+        candidate_text = "\n".join(
+            node["content"] for node in _text_nodes(candidate_card)
+        )
+        self.assertIn(
+            {"tag": "plain_text", "content": candidate_id},
+            list(_text_nodes(candidate_card)),
+        )
+        self.assertIn("新电脑请求接入", candidate_text)
+        approved = DeviceView.pairing_view(
+            1766673500000, candidate=candidate_id, approved=True
+        )
         self.assertNotIn(("允许接入", ""), device_allowed_actions(approved))
+        approved_card = device_card(
+            approved, code="fixture_device_code", revision=3
+        )
+        approved_text = "\n".join(
+            node["content"] for node in _text_nodes(approved_card)
+        )
+        self.assertIn(
+            {"tag": "plain_text", "content": candidate_id},
+            list(_text_nodes(approved_card)),
+        )
+        self.assertIn("新电脑已允许", approved_text)
         self.assertTrue(all(node["tag"] == "plain_text"
-                            for node in _text_nodes(pairing_card)))
+                            for node in (
+                                *_text_nodes(pairing_card),
+                                *_text_nodes(candidate_card),
+                                *_text_nodes(approved_card),
+                            )))
 
         confirm = DeviceView.confirm_view(selected)
         confirm_card = device_card(confirm, code="fixture_device_code", revision=4)
@@ -185,8 +231,13 @@ class DeviceCardTests(unittest.TestCase):
             ("确认移除", selected.device_id),
             ("取消移除", selected.device_id),
         })
-        self.assertIn("设备令牌立即失效",
-                      "\n".join(n["content"] for n in _text_nodes(confirm_card)))
+        confirm_text = "\n".join(
+            n["content"] for n in _text_nodes(confirm_card)
+        )
+        self.assertIn("设备令牌立即失效", confirm_text)
+        self.assertIn("需要重新配对", confirm_text)
+        self.assertNotIn(selected.device_id, confirm_text)
+        self.assertNotIn("#" + selected.device_id[-4:], confirm_text)
         self.assertTrue(all(node["tag"] == "plain_text"
                             for node in _text_nodes(confirm_card)))
 
@@ -338,6 +389,20 @@ class DeviceCallbackTests(unittest.TestCase):
         global_action["event"]["action"]["value"].update(
             command="添加电脑", device="")
         self.assertEqual(self._validate(global_action).command, "添加电脑")
+
+        direct_action = copy.deepcopy(self.payload)
+        direct_action["event"]["action"]["value"].update(
+            device="win-0123abcd"
+        )
+        self.assertEqual(
+            self._validate(
+                direct_action,
+                allowed_actions=frozenset({
+                    ("立即检查", "win-0123abcd"),
+                }),
+            ).device_id,
+            "win-0123abcd",
+        )
 
     def test_callback_rejects_invalid_or_stale_values(self):
         mutations = (

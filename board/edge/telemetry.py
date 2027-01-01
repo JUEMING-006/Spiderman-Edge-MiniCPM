@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 from tempfile import NamedTemporaryFile
 import threading
 import time
@@ -43,6 +44,44 @@ class Metrics:
         self.stages = {}
         self.counters = {}
         self.timers = {}
+        self._next_sample = self.started
+        self._resources = {}
+
+    def sample_resources(self, proc=Path("/proc")):
+        """One main-loop sample per minute. No identifiers or raw proc data."""
+        now = self.clock()
+        if now < self._next_sample:
+            return
+        self._next_sample = now + 60
+        values = {}
+        for path, fields in (
+            ("self/status", (("rss_kib", rb"^VmRSS:\s+(\d+)\s+kB"),
+                             ("threads", rb"^Threads:\s+(\d+)"))),
+            ("meminfo", (("available_kib", rb"^MemAvailable:\s+(\d+)\s+kB"),)),
+            ("ax_proc/mem_cmm_info", (("cmm_free_kib", rb"remain=(\d+)KB"),)),
+        ):
+            try:
+                with (proc / path).open("rb") as handle:
+                    data = handle.read(16384)
+                for name, pattern in fields:
+                    match = re.search(pattern, data, re.M)
+                    if match:
+                        values[name] = int(match[1])
+            except (OSError, ValueError):
+                continue
+        try:
+            with os.scandir(proc / "self/fd") as entries:
+                values["fds"] = sum(1 for _ in entries)
+        except OSError:
+            pass
+        with self.lock:
+            for name, value in values.items():
+                item = self._resources.setdefault(name, dict(
+                    first=value, min=value, max=value, count=0))
+                item["count"] += 1
+                item["last"] = value
+                item["min"] = min(item["min"], value)
+                item["max"] = max(item["max"], value)
 
     def mark(self, name, *, at=None):
         """Record elapsed milliseconds once for a startup/lifecycle stage."""
@@ -87,7 +126,11 @@ class Metrics:
                     "max_ms": round(item["high"], 1),
                     "mean_ms": round(item["sum"] / count, 1),
                 }
-        return {"version": 1, "stages_ms": stages, "counters": counters, "timers": timers}
+            resources = {name: dict(item) for name, item in self._resources.items()}
+        report = {"version": 1, "stages_ms": stages, "counters": counters, "timers": timers}
+        if resources:
+            report["resources"] = resources
+        return report
 
     def write(self, path):
         """Atomically replace the local metrics file with mode 0600."""

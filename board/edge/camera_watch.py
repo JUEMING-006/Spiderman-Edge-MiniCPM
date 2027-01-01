@@ -212,6 +212,7 @@ def read_sample(cam, source, detectors=None, profile=LEGACY):
     from PIL import Image
 
     profile = resolve_profile(profile)
+    reading = time.monotonic()
     cam.clear_buff()
     at = now_ms()
     raw = cam.read(block_ms=1500)
@@ -246,11 +247,13 @@ def read_sample(cam, source, detectors=None, profile=LEGACY):
         # JPEG draft decoding reduces memory for large captures. Keep enough
         # samples for luminance and fire-colour statistics, never NPU input.
         im.draft("RGB", DETECTION_SIZE)
-        rgb = im.convert("RGB")
+        rgb = im if im.mode == "RGB" else im.convert("RGB")
         if rgb.width > DETECTION_SIZE[0] or rgb.height > DETECTION_SIZE[1]:
             rgb.thumbnail(DETECTION_SIZE)
         gray = rgb.convert("L")
-    warm, core, spread = _fire_color_stats(rgb)
+        color_started = time.monotonic()
+        warm, core, spread = _fire_color_stats(rgb)
+        colored = time.monotonic()
     # Color can veto a weak visual match, never create an NPU hit or edit its score.
     hazards = set(hazards or ())
     if (detectors is None or detectors.world is None
@@ -276,8 +279,11 @@ def read_sample(cam, source, detectors=None, profile=LEGACY):
                            mean=mean,
                            quality=profile.key, width=profile.width, height=profile.height,
                             bright=100*sum(hist[230:])/size, dark=100*sum(hist[:26])/size,
-                            timings=dict(detect_ms=round((detected - started) * 1000, 2),
-                                         encode_ms=round((encoded - detected) * 1000, 2)))
+                            timings=dict(read_ms=round((started - reading) * 1000, 2),
+                                         detect_ms=round((detected - started) * 1000, 2),
+                                         encode_ms=round((encoded - detected) * 1000, 2),
+                                         color_ms=round((colored - color_started) * 1000, 2),
+                                         stats_ms=round((time.monotonic() - encoded) * 1000, 2)))
 
 
 FIRE_WARM_MIN = 0.02
@@ -294,24 +300,33 @@ def fire_color_metrics(picture):
     return warm, core
 
 
+_AT_LEAST = {n: [0] * n + [255] * (256 - n) for n in (30, 50, 80, 160, 180, 230)}
+_BLUE_CORE = [255] * 201 + [0] * 55
+
+
 def _fire_color_stats(picture):
+    from PIL import ImageChops
+
     # Ignore a few JPEG edge pixels around flat orange surfaces. Include
     # yellow/white cores as well as orange pixels in the luminance range.
-    bins = [0] * 256
-    small = picture.convert("RGB").resize((160, 120))
-    data = small.tobytes()
-    total = (len(data) // 3) or 1
-    warm = core = 0
-    for i in range(0, len(data), 3):
-        r, g, b = data[i], data[i + 1], data[i + 2]
-        is_warm = r >= 180 and g >= 80 and r >= g + 30 and r >= b + 50
-        is_core = r >= 230 and g >= 160 and b <= 200
-        if is_warm or is_core:
-            bins[(r + 2 * g + b) // 4] += 1
-        if is_warm:
-            warm += 1
-        if is_core:
-            core += 1
+    rgb = picture if picture.mode == "RGB" else picture.convert("RGB")
+    small = rgb.resize((160, 120))
+    r, g, b = small.split()
+    both = ImageChops.darker
+    warm_mask = both(r.point(_AT_LEAST[180]), g.point(_AT_LEAST[80]))
+    # Saturating subtraction is exact for positive difference thresholds.
+    warm_mask = both(warm_mask, ImageChops.subtract(r, g).point(_AT_LEAST[30]))
+    warm_mask = both(warm_mask, ImageChops.subtract(r, b).point(_AT_LEAST[50]))
+    core_mask = both(both(r.point(_AT_LEAST[230]), g.point(_AT_LEAST[160])), b.point(_BLUE_CORE))
+    warm = warm_mask.histogram()[255]
+    core = core_mask.histogram()[255]
+    if not (warm or core):
+        return 0.0, 0.0, 0
+    total = small.width * small.height
+    # Pillow rounds to nearest. A 3/8 bias maps the four possible
+    # fractions (0, .25, .5, .75) to floor((r + 2*g + b) / 4).
+    light = small.convert("L", (.25, .5, .25, -.375))
+    bins = light.histogram(mask=ImageChops.lighter(warm_mask, core_mask))
     trim = sum(bins) // 10
 
     def percentile_index(values):
@@ -322,6 +337,5 @@ def _fire_color_stats(picture):
                 return index
         return 0
 
-    spread = (255 - percentile_index(reversed(bins)) - percentile_index(bins)
-              if warm or core else 0)
+    spread = 255 - percentile_index(reversed(bins)) - percentile_index(bins)
     return warm / total, core / total, spread

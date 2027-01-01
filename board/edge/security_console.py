@@ -8,20 +8,28 @@ firewall and process state.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from queue import Empty, Full, Queue
+import re
 import secrets
 import threading
 import time
 
 from spiderman.notifications.device_card import (
     DEVICE_VERSION,
+    MAX_DEVICE_ROWS,
+    MAX_LABEL_CHARS,
     DeviceRow,
     DeviceView,
     device_allowed_actions,
+    device_label,
 )
 
 if __package__:
-    from .security_summary import event_label, explain, risks, sections, short_time
+    from .security_summary import (
+        event_label, explain, percent, risks, sections, short_time,
+    )
     from .security_lan import (
         CommandUnavailable,
         DeviceNotFound,
@@ -29,7 +37,9 @@ if __package__:
         SecurityLanService,
     )
 else:
-    from security_summary import event_label, explain, risks, sections, short_time
+    from security_summary import (
+        event_label, explain, percent, risks, sections, short_time,
+    )
     from security_lan import (
         CommandUnavailable,
         DeviceNotFound,
@@ -41,6 +51,70 @@ else:
 CARD_TTL_SECONDS = 900
 PAGE_TTL = {"confirm_remove": 60, "analysis": 180}
 CHECK_RESULT_GRACE_MS = 30_000
+WINDOWS_FRESH_MS = 120_000
+WINDOWS_FUTURE_SKEW_MS = 5_000
+_WINDOWS_ERRORS = ("", "denied", "identity", "unreachable", "invalid")
+_BEIJING = timezone(timedelta(hours=8))
+_AUTO_LEGACY_LABEL = re.compile(
+    r"(?:电脑-[A-Fa-f0-9]{6,}|(?:pc|win)-[0-9a-f]{8}|"
+    r"#[0-9A-Fa-f]{4,}|Windows USB)\Z"
+)
+
+
+def _load_windows_devices():
+    if __package__:
+        from .windows_devices import WindowsDevices
+    else:
+        from windows_devices import WindowsDevices
+    return WindowsDevices
+
+
+def _is_windows_id(device_id):
+    return isinstance(device_id, str) and device_id.startswith("win-")
+
+
+def _direct_label(device, position=1):
+    name = device.get("hostname")
+    order = device.get("order", position)
+    return device_label(name) if name else f"电脑 {order}"
+
+
+def _assign_device_labels(direct_devices, legacy_devices):
+    """Resolve names once, before pagination. Never infer identity from a hostname."""
+    entries = []
+    reserved = set()
+    for position, device in enumerate(direct_devices[:MAX_DEVICE_ROWS], 1):
+        if _is_windows_id(device.get("device_id")):
+            reserved.add(f"电脑 {device.get('order', position)}")
+            entries.append(("direct", device, _direct_label(device, position)))
+    for device in legacy_devices[:MAX_DEVICE_ROWS - len(entries)]:
+        if not isinstance(device.get("device_id"), str):
+            continue
+        name = device_label(device["label"]) if device.get("label") else ""
+        entries.append(("legacy", device, "" if _AUTO_LEGACY_LABEL.fullmatch(name) else name))
+
+    # Keep generated names distinct from both real names and existing suffixes.
+    reserved.update(name.casefold() for _, _, name in entries)
+    used = set()
+    number = 1
+    for source, device, base in entries:
+        name = base
+        if not base:
+            while f"电脑 {number}" in reserved:
+                number += 1
+            name = f"电脑 {number}"
+            number += 1
+        elif base.casefold() in used:
+            index = 2
+            while True:
+                suffix = f" {index}"
+                limit = MAX_LABEL_CHARS - len(suffix)
+                name = (base if len(base) <= limit else base[:limit-1] + "…") + suffix
+                if name.casefold() not in used and name.casefold() not in reserved:
+                    break
+                index += 1
+        used.add(name.casefold())
+        yield source, device, name
 
 
 @dataclass(frozen=True)
@@ -99,15 +173,20 @@ class SecurityConsole:
         wall_clock,
         service_factory=None,
         monotonic=None,
+        windows_devices_factory=None,
     ):
         self._menu = menu
         self._data_dir = data_dir
         self._wall_clock = wall_clock
         self._monotonic = monotonic or time.monotonic
+        self._custom_service_factory = service_factory is not None
         self._service_factory = service_factory or (
             lambda: SecurityLanService(data_dir))
+        self._windows_devices_factory = windows_devices_factory
         self._lock = threading.RLock()
         self._service = None
+        self._windows = None
+        self._windows_errors = {}
         self._active = None
         self._pending_delivery = None
         self._revision = 0
@@ -236,6 +315,15 @@ class SecurityConsole:
 
     # ----- service and binding lifecycle ------------------------------------
 
+    def _legacy_registry(self):
+        """The old registry can be read without binding its Wi-Fi sockets."""
+        with self._lock:
+            if self._closed:
+                return None
+            if self._service is None:
+                self._service = self._service_factory()
+            return self._service
+
     def _ensure_service(self):
         with self._lock:
             if self._closed:
@@ -256,13 +344,9 @@ class SecurityConsole:
                 return None
             return service
         try:
-            with self._lock:
-                if self._closed:
-                    return None
-                service = self._service
-                if service is None:
-                    service = self._service_factory()
-                    self._service = service
+            service = self._legacy_registry()
+            if service is None:
+                return None
             service.start()
             with self._lock:
                 closed = self._closed
@@ -490,84 +574,226 @@ class SecurityConsole:
 
     # ----- device views ------------------------------------------------------
 
-    def _device_rows(self, devices):
-        rows = []
-        for device in devices[:200]:
-            device_id = device.get("device_id")
-            if not isinstance(device_id, str):
-                continue
-            pending = self._pending_checks.get(device_id)
-            report = device.get("last_report")
-            summary = report.get("summary") if isinstance(report, dict) else None
-            finding = "never"
-            count = 0
-            notes = []
-            if pending is not None:
-                finding = "pending"
-            elif isinstance(summary, dict):
-                unknown = summary.get("unknown", 0)
-                events = summary.get("events", 0)
-                if unknown:
-                    finding = "unknown"
-                    count = int(events) if type(events) is int else 0
-                elif events:
-                    finding = "events"
-                    count = int(events) if type(events) is int else 0
-                elif summary.get("normal") is True:
-                    finding = "clean"
-            readings = ()
-            level = details = advice = ""
-            fresh = False
-            if isinstance(report, dict):
-                readings, level, details, advice = sections(report, device.get("previous_report"))
-                fresh = (device.get("online") is True and
-                         -5000 <= self._wall_clock() - report["checked_at_ms"] <= 120000)
-                if "baseline_missing" in report.get("limitations", []):
-                    notes.append("本次缺少端口基线，无法对比新增监听端口")
-                    if finding == "clean":
-                        finding = "unknown"
-                raw_events = report.get("events")
-                if isinstance(raw_events, list):
-                    for event in raw_events[:2]:
-                        if (isinstance(event, dict)
-                                and isinstance(event.get("summary"), str)
-                                and event["summary"].strip()):
-                            notes.append(event_label(event))
-            notice = self._device_notices.get(device_id)
-            if notice:
-                notes.insert(0, notice)
-                if notice.startswith("检查超时"):
-                    finding = "timeout"
-                    fresh = False
-            rows.append(DeviceRow(
-                device_id=device_id,
-                label=device.get("label", "未命名电脑"),
-                status="online" if device.get("online") is True else "offline",
-                last_heartbeat_ms=int(device.get("last_seen_at_ms") or 0),
-                last_check_ms=int(device.get("last_checked_at_ms") or 0),
-                finding=finding,
-                finding_count=count,
-                note="；".join(notes)[:220],
-                readings=readings, level=level, details=details, advice=advice,
-                fresh=fresh, alerts=device_id in self._alert_rules,
-            ))
-        return rows
+    def _windows_store(self):
+        with self._lock:
+            if self._windows is not None:
+                return self._windows
+            factory = self._windows_devices_factory
+        try:
+            if factory is None:
+                WindowsDevices = _load_windows_devices()
+                store = WindowsDevices(
+                    Path(self._data_dir) / "windows",
+                    wall_clock=lambda: self._wall_clock() / 1000.0,
+                )
+            elif callable(factory):
+                store = factory()
+            else:
+                store = factory
+        except Exception:
+            store = None
+        with self._lock:
+            self._windows = store
+        return store
 
-    def _list_view(self, *, page=0):
-        service = self._service
-        devices = service.store.list_devices() if service is not None else []
-        self._details = {item["device_id"]: item.get("last_report") for item in devices[:200]}
-        rows = self._device_rows(devices)
-        pages = max(1, (len(rows) + 4) // 5)
-        page = max(0, min(int(page), pages - 1))
-        return DeviceView.list_view(
-            rows, page=page, updated_ms=self._wall_clock())
+    def _windows_snapshot(self):
+        store = self._windows_store()
+        if store is None:
+            return False, []
+        try:
+            devices = list(store.list_devices())
+        except Exception:
+            return False, []
+        return True, [
+            device for device in devices[:MAX_DEVICE_ROWS]
+            if isinstance(device, dict)
+        ]
+
+    def _legacy_devices(self):
+        with self._lock:
+            service = self._service
+            custom_factory = self._custom_service_factory
+        if service is None:
+            if (not custom_factory
+                    and not (Path(self._data_dir) / "control.sqlite").is_file()):
+                return []
+            try:
+                service = self._legacy_registry()
+            except Exception:
+                return []
+        if service is None:
+            return []
+        try:
+            devices = list(service.store.list_devices())
+        except Exception:
+            return []
+        return [
+            device for device in devices[:MAX_DEVICE_ROWS]
+            if isinstance(device, dict)
+        ]
+
+    def _windows_rows(self):
+        return self._list_view(legacy_devices=[]).rows
+
+    def _windows_boot_text(self, value):
+        if type(value) is not int or value <= 0:
+            return "未知"
+        try:
+            return datetime.fromtimestamp(
+                value / 1000, tz=_BEIJING).strftime("%Y-%m-%d %H:%M")
+        except (OverflowError, OSError, ValueError):
+            return "未知"
+
+    def _windows_readings(self, metrics):
+        return (
+            "电脑读数",
+            "CPU " + percent(metrics.get("cpu_percent")),
+            "内存 " + percent(metrics.get("memory_percent")),
+            "系统盘 " + percent(metrics.get("disk_percent")),
+            "启动 " + self._windows_boot_text(metrics.get("boot_ms")),
+        )
+
+    def _windows_row(self, device, position=1, label=None):
+        device_id = device.get("device_id")
+        if not _is_windows_id(device_id):
+            return None
+        checked = device.get("checked_at_ms")
+        attempt = device.get("attempt_at_ms")
+        checked = checked if type(checked) is int and checked >= 0 else 0
+        attempt = attempt if type(attempt) is int and attempt >= 0 else 0
+        error = device.get("error", "")
+        if error not in _WINDOWS_ERRORS:
+            error = "invalid"
+        metrics = device.get("metrics")
+        if not isinstance(metrics, dict):
+            metrics = {}
+        with self._lock:
+            override = self._windows_errors.get(device_id)
+        if not error and attempt > checked:
+            error = "invalid"
+        if override is not None and not error:
+            error, override_attempt = override
+            attempt = max(attempt, override_attempt)
+        now = self._wall_clock()
+        age = now - checked
+        within = -WINDOWS_FUTURE_SKEW_MS <= age <= WINDOWS_FRESH_MS
+        expired = checked > 0 and not within
+        fresh = bool(checked > 0 and within and not error and attempt <= checked)
+        if error:
+            finding = "unknown"
+        elif not checked:
+            finding = "never"
+        elif not metrics:
+            finding = "unknown"
+        else:
+            values = (
+                metrics.get("cpu_percent"),
+                metrics.get("memory_percent"),
+                metrics.get("disk_percent"),
+                metrics.get("boot_ms"),
+            )
+            finding = "unknown" if any(value is None for value in values) else "clean"
+        readings = self._windows_readings(metrics) if metrics else ()
+        notes = []
+        if checked and age < -WINDOWS_FUTURE_SKEW_MS:
+            notes.append("采样时间晚于当前时间，结果待核实")
+        elif expired:
+            notes.append("结果已过期，请重新检查")
+        if label is None:
+            label = _direct_label(device, position)
+        return DeviceRow(
+            device_id=device_id,
+            label=label,
+            status="direct",
+            last_heartbeat_ms=0,
+            last_check_ms=checked,
+            finding=finding,
+            finding_count=0,
+            note="；".join(notes)[:220],
+            readings=readings,
+            alerts=False,
+            fresh=fresh,
+            direct=True,
+            error=error,
+            expired=expired,
+        )
+
+    def _legacy_row(self, device, label):
+        device_id = device.get("device_id")
+        pending = self._pending_checks.get(device_id)
+        report = device.get("last_report")
+        summary = report.get("summary") if isinstance(report, dict) else None
+        finding = "never"
+        count = 0
+        notes = []
+        if pending is not None:
+            finding = "pending"
+        elif isinstance(summary, dict):
+            unknown = summary.get("unknown", 0)
+            events = summary.get("events", 0)
+            if unknown:
+                finding = "unknown"
+                count = int(events) if type(events) is int else 0
+            elif events:
+                finding = "events"
+                count = int(events) if type(events) is int else 0
+            elif summary.get("normal") is True:
+                finding = "clean"
+        readings = ()
+        level = details = advice = ""
+        fresh = False
+        if isinstance(report, dict):
+            readings, level, details, advice = sections(report, device.get("previous_report"))
+            fresh = (device.get("online") is True and
+                     -5000 <= self._wall_clock() - report["checked_at_ms"] <= 120000)
+            if "baseline_missing" in report.get("limitations", []):
+                notes.append("本次缺少端口基线，无法对比新增监听端口")
+                if finding == "clean":
+                    finding = "unknown"
+            raw_events = report.get("events")
+            if isinstance(raw_events, list):
+                for event in raw_events[:2]:
+                    if (isinstance(event, dict)
+                            and isinstance(event.get("summary"), str)
+                            and event["summary"].strip()):
+                        notes.append(event_label(event))
+        notice = self._device_notices.get(device_id)
+        if notice:
+            notes.insert(0, notice)
+            if notice.startswith("检查超时"):
+                finding = "timeout"
+                fresh = False
+        return DeviceRow(
+            device_id=device_id,
+            label=label,
+            status="online" if device.get("online") is True else "offline",
+            last_heartbeat_ms=int(device.get("last_seen_at_ms") or 0),
+            last_check_ms=int(device.get("last_checked_at_ms") or 0),
+            finding=finding,
+            finding_count=count,
+            note="；".join(notes)[:220],
+            readings=readings, level=level, details=details, advice=advice,
+            fresh=fresh, alerts=device_id in self._alert_rules,
+        )
+
+    def _list_view(self, *, page=0, direct_devices=None, legacy_devices=None):
+        if direct_devices is None:
+            _, direct_devices = self._windows_snapshot()
+        if legacy_devices is None:
+            legacy_devices = self._legacy_devices()
+        self._details = {}
+        rows = []
+        for source, device, label in _assign_device_labels(direct_devices, legacy_devices):
+            if source == "direct":
+                rows.append(self._windows_row(device, label=label))
+            else:
+                self._details[device["device_id"]] = device.get("last_report")
+                rows.append(self._legacy_row(device, label))
+        view = DeviceView.list_view(rows)
+        return replace(view, page=max(0, min(page, view.pages - 1)))
 
     def _selected_row(self, device_id):
-        for row in self._list_view().rows:
-            if row.device_id == device_id:
-                return row
-        return None
+        return next((row for row in self._list_view().rows if row.device_id == device_id), None)
 
     def _detail_view(self, device_id):
         row = self._selected_row(device_id)
@@ -599,8 +825,9 @@ class SecurityConsole:
         self._wake_cancellation()
 
     def open(self, message_id=""):
-        """Open the device list, starting the dedicated LAN endpoint lazily."""
+        """A new entry supersedes any in-flight reply to an older card."""
         with self._lock:
+            self._epoch += 1
             self._invalidate()
             self._device_notices.clear()
         queued = self._enqueue("open", message_id)
@@ -612,14 +839,18 @@ class SecurityConsole:
         with self._lock:
             self._invalidate()
             self._device_notices.clear()
-        if self._ensure_service() is None:
-            if self._job_current(self._job_epoch):
-                self._menu(
-                    "设备安全暂不可用：请先让松果 CAM 连接受信任的私有 Wi-Fi，"
-                    "再发送「设备安全」。")
-            return
+        direct_ok, direct_devices = self._windows_snapshot()
+        legacy_devices = self._legacy_devices()
+        if legacy_devices:
+            # Keep previously enrolled reporting agents working in mixed setups.
+            self._ensure_service()
         try:
-            view = self._list_view()
+            if not direct_ok and not legacy_devices:
+                raise RuntimeError("Windows registry unavailable")
+            view = self._list_view(
+                direct_devices=direct_devices,
+                legacy_devices=legacy_devices,
+            )
         except Exception:
             with self._lock:
                 self._active = None
@@ -713,11 +944,19 @@ class SecurityConsole:
     def _handle_now(self, command, device_id="", now=None):
         with self._lock:
             current = self._view
-        service = self._ensure_service()
-        if service is None:
-            if self._job_current(self._job_epoch):
-                self._menu("设备安全暂不可用：请检查松果 CAM 的私有 Wi-Fi。")
+        direct = _is_windows_id(device_id)
+        navigates = command in ("刷新状态", "返回列表", "上一页", "下一页")
+        if direct or navigates:
+            service = self._service
+        elif command == "添加电脑":
+            self._add_computer()
             return
+        else:
+            service = self._ensure_service()
+            if service is None:
+                if self._job_current(self._job_epoch):
+                    self._menu("旧版上报暂不可用：请检查松果 CAM 的私有 Wi-Fi。")
+                return
         if not self._job_current(self._job_epoch):
             return
         try:
@@ -734,7 +973,8 @@ class SecurityConsole:
                     if latest is None:
                         self._queue_view(self._list_view())
                         return
-                    retained = replace(row, status=latest.status, alerts=latest.alerts,
+                    retained = replace(row, label=latest.label,
+                                       status=latest.status, alerts=latest.alerts,
                                        last_heartbeat_ms=latest.last_heartbeat_ms,
                                        fresh=latest.fresh and latest.last_check_ms == row.last_check_ms)
                     self._queue_view(DeviceView.detail_view(retained, updated_ms=self._wall_clock()))
@@ -753,13 +993,14 @@ class SecurityConsole:
                     self._cancel_active_pairing()
                 self._queue_view(self._list_view())
                 return
-            if command == "添加电脑":
-                self._add_computer()
-                return
             if command == "智能分析":
+                if direct:
+                    return
                 self._analyze(current, device_id)
                 return
             if command in ("开启提醒", "关闭提醒"):
+                if direct:
+                    return
                 if current.kind != "detail" or current.selected.device_id != device_id:
                     return
                 report = self._details.get(device_id)
@@ -810,9 +1051,18 @@ class SecurityConsole:
                 self._queue_view(view or self._list_view(), patch=True)
                 return
             if command == "确认移除":
-                if not self._job_current(self._job_epoch):
+                if (current.kind != "confirm_remove" or current.selected is None
+                        or current.selected.device_id != device_id
+                        or not self._job_current(self._job_epoch)):
                     return
-                service.revoke_device(device_id)
+                if direct:
+                    store = self._windows_store()
+                    with self._lock:
+                        self._windows_errors.pop(device_id, None)
+                    if store is None or not store.remove(device_id):
+                        raise RuntimeError("cannot confirm removal")
+                else:
+                    service.revoke_device(device_id)
                 self._alert_rules.pop(device_id, None)
                 self._device_notices.pop(device_id, None)
                 self._pending_checks.pop(device_id, None)
@@ -836,7 +1086,8 @@ class SecurityConsole:
             code = self._pairing[0] if self._pairing else ""
             self._pairing = None
             if code:
-                self._service.invitation.cancel(code)
+                if self._service is not None:
+                    self._service.invitation.cancel(code)
                 self._cancel_codes.add(code)
 
     def _cancel_check_command(self, service, device_id, command_id):
@@ -854,6 +1105,9 @@ class SecurityConsole:
 
     def _request_check(self, device_id):
         if not self._job_current(self._job_epoch):
+            return
+        if _is_windows_id(device_id):
+            self._check_windows(device_id)
             return
         service = self._service
         if service is None:
@@ -897,6 +1151,34 @@ class SecurityConsole:
         if needs_cancel:
             self._cancel_check_command(
                 service, device_id, command["command_id"])
+
+    def _check_windows(self, device_id):
+        store = self._windows_store()
+        if store is None:
+            if self._job_current(self._job_epoch):
+                self._menu("Windows 直查模块不可用，请检查安装。")
+            return
+        if not self._job_current(self._job_epoch):
+            return
+        result = None
+        failed = False
+        try:
+            result = store.check(device_id)
+        except Exception:
+            failed = True
+            with self._lock:
+                self._windows_errors[device_id] = (
+                    "invalid", self._wall_clock())
+        else:
+            with self._lock:
+                self._windows_errors.pop(device_id, None)
+        if not self._job_current(self._job_epoch):
+            return
+        if result is None and not failed:
+            self._queue_view(self._list_view(), patch=True)
+            return
+        view = self._detail_view(device_id)
+        self._queue_view(view or self._list_view(), patch=True)
 
     def _analyze(self, current, device_id):
         row = current.selected
@@ -957,6 +1239,16 @@ class SecurityConsole:
 
     def _alerts(self, devices, wall):
         with self._lock:
+            if not self._job_current(self._job_epoch) or not self._alert_rules:
+                return
+        _, direct_devices = self._windows_snapshot()
+        labels = {
+            device.get("device_id"): label
+            for source, device, label in _assign_device_labels(
+                direct_devices, list(devices.values()))
+            if source == "legacy"
+        }
+        with self._lock:
             if not self._job_current(self._job_epoch):
                 return
             for key, (stamp, seen, after) in tuple(self._alert_rules.items()):
@@ -971,11 +1263,12 @@ class SecurityConsole:
                 current = risks(report)
                 added = current - seen
                 if added and self._monotonic() >= after:
-                    labels = [event_label(e) for e in report["events"]
-                              if risks({"events": [e]}) & added]
+                    names = [event_label(e) for e in report["events"]
+                             if risks({"events": [e]}) & added]
+                    label = labels.get(key, "未命名电脑")
                     self._menu(f"电脑提醒 · {short_time(report)}\n"
-                               + f"{key} 新增 {len(added)} 项待核实\n"
-                               + "\n".join(labels[:3]) + "\n打开「设备安全」查看详情。")
+                               + f"{label} 新增 {len(added)} 项待核实\n"
+                               + "\n".join(names[:3]) + "\n打开「设备安全」查看详情。")
                     after = self._monotonic() + 300
                 self._alert_rules[key] = report["checked_at_ms"], current, after
 
@@ -1014,10 +1307,7 @@ class SecurityConsole:
         if not pending_items and not self._alert_rules:
             return
         try:
-            devices = {
-                item.get("device_id"): item
-                for item in service.store.list_devices()
-            }
+            devices = {d["device_id"]: d for d in service.store.list_devices()}
         except Exception:
             # A transient store error must not turn an outstanding command into
             # "not found". Keep it pending and retry on a later main-loop tick.

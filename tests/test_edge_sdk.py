@@ -72,6 +72,95 @@ def check(data):
     link = service.Link('oc_test')
     result = _event_handler(sdk, link.receive, on_button=link.receive_button)._do_without_validation(data)
     assert result.toast.type == 'warning' and link.inbox.empty()
+    # Exercise the pinned SDK's real disconnect + finite reconnect lifecycle
+    # inside the deployed import archive. No network or credentials.
+    import asyncio
+    from unittest.mock import patch
+    from lark_oapi.ws.client import loop
+    delays = []
+    clock = [0.0]
+    async def sleep(delay):
+        delays.append(delay)
+        clock[0] += delay
+    async def check_socket(ws):
+        class Existing:
+            async def close(self):
+                assert not link.connected()
+        async def open_fake(client):
+            client._conn = Existing()
+        handed = []
+        real_try_connect = sdk.ws.Client._try_connect
+        async def record_try_connect(client, cnt):
+            handed.append((cnt, clock[0]))
+            return await real_try_connect(client, cnt)
+        # Use the SDK's real _try_connect and our installed subclass. Never
+        # consume a retry while Wi-Fi is briefly still down.
+        ws.wifi_lost = True
+        with patch.object(sdk.ws.Client, "_try_connect", record_try_connect), \
+             patch.object(sdk.ws.Client, "_connect", open_fake), \
+             patch.object(service, "_wifi_state", side_effect=["down", "down", "up"]), \
+             patch.object(asyncio, "sleep", sleep):
+            assert await ws._try_connect(0)
+            assert delays == [1, 1] and not ws.wifi_lost
+            assert handed == [(0, 2)] and ws.wifi_task is not None
+        delays.clear()
+        watcher = ws.wifi_task
+        assert link.connected()
+        await ws._disconnect()
+        await asyncio.gather(watcher, return_exceptions=True)
+        assert watcher.done() and ws.wifi_task is None
+        assert link.output.disconnects == 1
+        # Wi-Fi stays down: wait the full 30 seconds on the virtual clock,
+        # then hand the unchanged retry index to the SDK's real _try_connect.
+        clock[0] = 0.0
+        handed.clear()
+        connected_at = []
+        async def open_after_wait(client):
+            connected_at.append(clock[0])
+            client._conn = Existing()
+        ws.wifi_lost = True
+        with patch.object(sdk.ws.Client, "_try_connect", record_try_connect), \
+             patch.object(sdk.ws.Client, "_connect", open_after_wait), \
+             patch.object(service, "_wifi_state", return_value="down"), \
+             patch.object(asyncio, "sleep", sleep):
+            assert await ws._try_connect(4)
+            assert delays == [1] * 30 and clock[0] == 30
+            assert handed == [(4, 30)] and connected_at == [30]
+            assert not ws.wifi_lost and ws.wifi_task is not None
+            ws.wifi_task.cancel()
+            await asyncio.gather(ws.wifi_task, return_exceptions=True)
+            ws.wifi_task = None
+        # After exhaustion the SDK owns the retry: its False result is
+        # returned and the next attempt does not wait 30 times again.
+        async def fail_connect(client):
+            raise OSError("synthetic offline")
+        delays.clear()
+        ws.wifi_lost = True
+        with patch.object(sdk.ws.Client, "_connect", fail_connect), \
+             patch.object(service, "_wifi_state", return_value="down"), \
+             patch.object(asyncio, "sleep", sleep):
+            assert not await ws._try_connect(5)
+            assert delays == [1] * 30 and not ws.wifi_lost
+            assert not await ws._try_connect(6)
+            assert delays == [1] * 30
+        delays.clear()
+        ws._reconnect_count = 1
+        ws._reconnect_nonce = 0
+        ws._reconnect_interval = 1
+        attempts = []
+        async def attempt(i):
+            attempts.append(i)
+            if len(attempts) == 1:
+                return False
+            ws._conn = Existing()
+            return True
+        ws._try_connect = attempt
+        with patch.object(asyncio, "sleep", sleep):
+            await ws._reconnect()
+        assert delays == [1, 5] and link.output.disconnects == 1
+        assert link.connected() and link.output.reconnected_at > 0
+    with patch.object(sdk.ws.Client, "start", lambda ws: loop.run_until_complete(check_socket(ws))):
+        link._connect(dict(app_id='cli_example', secret='fixture'))
     assert all(k.startswith('lark_oapi.api.im') for k in sys.modules if k.startswith('lark_oapi.api.'))
 
 with ThreadPoolExecutor(1) as pool:

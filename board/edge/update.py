@@ -10,6 +10,34 @@ from uuid import uuid4
 from zipfile import ZipFile
 
 
+def _check_windows_format(home, stage):
+    """Refuse incompatible rollbacks before replacing the working application."""
+    import ast
+    import json
+
+    root = home / "security-lan/windows"
+    if root.is_symlink() or root.parent.is_symlink():
+        raise ValueError("unsafe Windows pairing directory")
+    records = list(root.glob("win-*/device.json"))
+    if not records:
+        return
+    # Read the format declaration without executing staged code or copying keys.
+    module = stage / "windows_devices.py"
+    if not module.is_file():
+        raise ValueError("bundle lacks Windows pairing support")
+    tree = ast.parse(module.read_text("utf-8"))
+    version = next((ast.literal_eval(node.value) for node in tree.body
+                    if isinstance(node, ast.Assign)
+                    and getattr(node.targets[0], "id", "") == "_VERSION"), None)
+    supported = {"windows-device-1": {"windows-device-1"},
+                 "windows-device-2": {"windows-device-1", "windows-device-2"}}
+    if version not in supported or any(
+            p.parent.is_symlink() or p.is_symlink() or p.stat().st_size > 16384
+            or json.loads(p.read_text("utf-8"))["version"] not in supported[version]
+            for p in records):
+        raise ValueError("incompatible Windows pairing format")
+
+
 def replace(apps, home, payload, refresh):
     target = apps / "spiderman_edge"
     if (target.is_symlink() or home.is_symlink() or not (target / "app.yaml").is_file()
@@ -25,6 +53,7 @@ def replace(apps, home, payload, refresh):
             if not z.read("app.yaml").startswith(b"id: spiderman_edge\n"):
                 raise ValueError("wrong app")
             z.extractall(stage)
+        _check_windows_format(home, stage)
         backup = home / ("backup-app-" + uuid4().hex)
         shutil.copytree(target, backup)
         previous = Path(tmp) / "previous"

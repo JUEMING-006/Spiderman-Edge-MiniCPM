@@ -131,7 +131,8 @@ def check_archive(archive):
                                      "spiderman/app/center.js", "spiderman/app/center.css",
                                      "android/androidmanifest.xml",
                                      "android/viewer.java", "android/session.java"})
-        reviewed = (check_name in _REVIEWED_WEB or check_name in _REVIEWED_AUDIO
+        reviewed = (check_name == "tools/WindowsReadOnly.ps1"
+                    or check_name in _REVIEWED_WEB or check_name in _REVIEWED_AUDIO
                     or check_name in _REVIEWED_BRAND or check_name in _REVIEWED_PET
                     or check_name == _WAKE_BANK)
         if not (ordinary or reviewed):

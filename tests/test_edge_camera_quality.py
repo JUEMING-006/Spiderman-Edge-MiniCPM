@@ -9,6 +9,39 @@ from board.edge.service import Monitor
 
 
 class CameraQualityContractTests(unittest.TestCase):
+    @unittest.skipUnless(find_spec("PIL"), "Pillow needed for board sample")
+    def test_color_masks_match_original_integer_rules_and_percentiles(self):
+        from PIL import Image
+        import random
+        from board.edge.camera_watch import _fire_color_stats
+
+        def reference(image):
+            data = image.convert("RGB").resize((160, 120)).tobytes()
+            warm = core = 0
+            levels = []
+            for r, g, b in zip(data[::3], data[1::3], data[2::3]):
+                w = r >= 180 and g >= 80 and r >= g+30 and r >= b+50
+                c = r >= 230 and g >= 160 and b <= 200
+                warm += w
+                core += c
+                if w or c:
+                    levels.append((r+2*g+b)//4)
+            levels.sort()
+            t = len(levels)//10
+            return warm/19200, core/19200, levels[-t-1]-levels[t] if levels else 0
+
+        rng = random.Random(62)
+        boundary = [(r, g, b) for r in (179, 180, 229, 230, 255)
+                    for g in (79, 80, 159, 160, r-30, r-29)
+                    for b in (r-50, r-49, 200, 201, 255)]
+        mixed = Image.new("RGB", (160, 120))
+        mixed.putdata((boundary * 128))
+        cases = [mixed, mixed.convert("L"), Image.new("RGB", mixed.size)]
+        for size in ((160, 120), (640, 360), (160, 120), (160, 120)):
+            cases.append(Image.frombytes("RGB", size, rng.randbytes(3*size[0]*size[1])))
+        for image in cases:
+            self.assertEqual(_fire_color_stats(image), reference(image))
+
     def test_profiles_cover_balanced_watch_live_and_photo_quality(self):
         from board.edge.camera_quality import LIVE_PROFILES, PHOTO, WATCH
 
@@ -110,6 +143,8 @@ class CameraQualityContractTests(unittest.TestCase):
 
         result = read_sample(cam, "cam1", detector, LIVE_HD)
 
+        self.assertTrue({"detect_ms","encode_ms","stats_ms","color_ms"} <= result.timings.keys())
+        self.assertGreaterEqual(result.timings["stats_ms"], result.timings["color_ms"])
         raw.resize.assert_called_once_with(640, 360)
         detector.detect.assert_called_once_with(small)
         raw.to_jpeg.assert_called_once_with(84)

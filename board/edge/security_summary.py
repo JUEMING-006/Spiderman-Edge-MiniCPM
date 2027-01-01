@@ -76,7 +76,7 @@ def sections(report, previous):
         count = metrics.get("connections")
         lines.append(f"网关  {gateway}\nTCP 连接 {count if count is not None else '未知'}")
     else:
-        lines.append("旧版报告缺少资源快照，请重启 Connect.cmd 后检查")
+        lines.append("信息不完整，请重新检查")
     events = sorted(report["events"], key=lambda e: e["severity"] != "critical")
     if any(e["severity"] == "critical" for e in events):
         level = "高优先级"
@@ -99,7 +99,7 @@ def sections(report, previous):
     if any(e["event_type"].startswith(("gateway", "interface", "service")) for e in events):
         hints.append("检查网络和服务，留意访问限制。")
     if not hints and level == "信息不足":
-        hints.append("确认电脑代理运行后重新检查。")
+        hints.append("确认电脑在线后重新检查。")
     # One caption followed by four short cells, or a single legacy notice.
     return (tuple(lines), level, "\n".join(details), "\n".join(hints))
 

@@ -24,6 +24,13 @@ else:
 
 _MAX_TEMPLATE = 131072
 _MAX_LOG = 1048576
+_AUDIO_STATS = re.compile(
+    rb"\binfo [\w.-]+\.audio\.[\w.-]+: hwref: stats [^\n]{1,384}?"
+    rb"\balsa_fill=[^\n]{1,192}?\bxruns=(\d{1,10}) underruns=(\d{1,10}) slips=(\d{1,10})\s*$",
+    re.IGNORECASE,
+)
+_STOP_REASONS = ("manual", "permission", "authorization", "ownership", "timeout",
+                 "start_failed", "low_memory")
 _START_LIMIT = 30.0
 _SESSION_LIMIT = 180.0
 _STOP_LIMIT = 6.0
@@ -1045,6 +1052,9 @@ class OfficialVoiceSession:
         if "apiKey" in config["asr"]:
             config["asr"]["apiKey"] = ""
         audio = config["audio"]
+        # Only the foreground session is interactive. Gating input throughout
+        # playback prevented spoken interruptions without fixing short replies.
+        audio["micGateWhilePlaying"] = False
         audio["maxSessionMinutes"] = 3
         audio["micDebugDump"] = False
         audio["echoDebugDump"] = False
@@ -1132,6 +1142,7 @@ class OfficialVoiceSession:
                 return
             exited = process is None or process.poll() is not None
             if exited:
+                self._metric("o5_exit_before_stop")
                 if self._watchdog_cleanup_failed(process):
                     self._reap_before_fault(process)
                     return
@@ -1196,8 +1207,21 @@ class OfficialVoiceSession:
             handle.seek(self._log_offset)
             chunk = handle.read(65536)
         self._log_offset += len(chunk)
+        if chunk and self.metrics is not None:
+            # Parse only complete, newly terminated lines. Native counters can
+            # be cumulative, so count reports with a positive value, not events.
+            lines = (self._log_tail.rsplit(b"\n", 1)[-1] + chunk).split(b"\n")
+            for line in lines[:-1]:
+                if b"hwref: stats " not in line or len(line) > 512:
+                    continue
+                match = _AUDIO_STATS.search(line)
+                if match:
+                    self._metric("o5_audio_reports")
+                    for key, value in zip(("xruns", "underruns", "slips"), match.groups()):
+                        if value.strip(b"0"):
+                            self._metric("o5_audio_reports_with_" + key)
         searchable = self._log_tail + chunk
-        self._log_tail = searchable[-128:]
+        self._log_tail = searchable[-512:]
         self._last_log_chunk = searchable
 
     def _log_has_session(self):
@@ -1209,6 +1233,7 @@ class OfficialVoiceSession:
             return
         if self._state == "stopping":
             return
+        self._metric("o5_stop_" + (reason if reason in _STOP_REASONS else "other"))
         self._pending_notice = {
             "manual": "ended",
             "timeout": "timeout",

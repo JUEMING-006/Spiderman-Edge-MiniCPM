@@ -756,6 +756,18 @@ def _analysis_view(value):
     }
 
 
+def _identifiers(prefix):
+    """Local correlation IDs only. Callback credentials stay independently random."""
+    value = secrets.randbits(32)
+    # An odd stride visits each 32-bit value once. No retained ID set,
+    # no reuse within this instance, even across disarms and reconnects.
+    stride = secrets.randbits(32) | 1
+    for _ in range(1 << 32):
+        yield f"{prefix}-{value:08x}"
+        value = (value + stride) & 0xffffffff
+    raise RuntimeError("event identifier space exhausted")
+
+
 class AutoEvents:
     def __init__(self, source, *, clock=time.monotonic, wall_clock=time.time,
                  max_events=10, max_photo_age_ms=2000, recapture_delay_ms=5000):
@@ -778,8 +790,8 @@ class AutoEvents:
         self._events = OrderedDict()
         self._used_tasks = set()
         self._used_evidence = set()
-        self._retired_ids = set()
-        self._retired_rounds = set()
+        self._event_ids = _identifiers("EV")
+        self._round_ids = _identifiers("RD")
         # Each channel may hold at most one claim/token against the same
         # retained bytes. Feishu and MAP uploads can therefore proceed
         # independently without duplicating the image payload.
@@ -793,17 +805,8 @@ class AutoEvents:
     def _now_ms(self):
         return max(0, int(round(self.wall_clock() * 1000)))
 
-    def _new_round_id(self):
-        while True:
-            value = "RD-" + secrets.token_hex(4)
-            if value not in self._retired_rounds:
-                self._retired_rounds.add(value)
-                return value
-
     def start_round(self):
-        self.round_id = self._new_round_id()
-        for old_id in self._events:
-            self._retired_ids.add(old_id)
+        self.round_id = next(self._round_ids)
         self._events.clear()
         self._used_tasks.clear()
         self._used_evidence.clear()
@@ -815,10 +818,7 @@ class AutoEvents:
         return self.start_round()
 
     def _new_event_id(self):
-        while True:
-            value = "EV-" + secrets.token_hex(4)
-            if value not in self._events and value not in self._retired_ids:
-                return value
+        return next(self._event_ids)
 
     def _active_duplicate(self, kind):
         return any(e.kind == kind and e.state == "active"
@@ -827,7 +827,6 @@ class AutoEvents:
     def _trim(self):
         while len(self._events) > self.max_events:
             old_id, old = self._events.popitem(last=False)
-            self._retired_ids.add(old_id)
             for key in [key for key in self._inflight if key[0] == old_id]:
                 self._inflight.pop(key, None)
             old.photo = None

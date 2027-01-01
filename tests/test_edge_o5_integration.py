@@ -1,4 +1,5 @@
 """Offline Monitor/Pet integration tests for the local official voice entry."""
+import asyncio
 from contextlib import nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -215,6 +216,33 @@ class IntegrationTests(unittest.TestCase):
             close.assert_called_once_with()
             self.assertEqual(["manual"], self.official.stops)
             self.assertEqual(1, self.official.closes)
+
+    def test_wifi_loss_cancels_voice_and_does_not_restart_on_sdk_recovery(self):
+        self.official.state = "active"
+        self.monitor._official_requested = True
+        link = Link("chat")
+        link.output = Mock(disconnects=0, reconnected_at=0, reconnecting=False)
+        link.output.is_connected.side_effect = lambda: not link.output.reconnecting
+        ws = SimpleNamespace(_conn=Mock())
+        tick = [0.]
+
+        async def sleep(delay):
+            tick[0] += delay
+            self.assertLessEqual(tick[0], 4.)
+
+        link.poll(None, self.monitor, NOW)
+        with patch("board.edge.service._uses_wifi", return_value=True), \
+                patch("board.edge.service._wifi_state", return_value="down"), \
+                patch("board.edge.service.time.monotonic", side_effect=lambda: tick[0]):
+            asyncio.run(link._watch_wifi(ws, ws._conn, sleep))
+        link.poll(None, self.monitor, NOW + 4000)
+        self.assertFalse(self.monitor._official_requested)
+        self.assertEqual(self.official.closes, 1)
+        link._disconnected()
+        link._reconnected(NOW + 5000)
+        link.poll(None, self.monitor, NOW + 5100)
+        self.assertEqual(self.official.closes, 1)
+        self.assertEqual(self.official.state, "idle")
 
     def test_privacy_snapshot_switches_before_blocking_voice_close(self):
         self.monitor.step(lambda: NOW)

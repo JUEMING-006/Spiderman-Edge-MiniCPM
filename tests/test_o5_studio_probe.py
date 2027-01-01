@@ -42,6 +42,8 @@ class StudioProbeTests(unittest.TestCase):
         status, other = self.request()
         self.assertEqual(503, status)
         self.assertNotIn(value.encode(), other)
+        # The handler records each event after writing the response. Join it before reading.
+        self.probe.close()
         self.assertNotIn(value, json.dumps(self.probe.audit()))
         self.assertEqual([200, 503], [e['status'] for e in self.probe.audit()])
 

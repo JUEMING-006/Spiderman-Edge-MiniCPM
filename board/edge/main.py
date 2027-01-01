@@ -35,6 +35,19 @@ def configure_tls():
         raise RuntimeError("TLS trust store unavailable")
 
 
+def report_link(link, npu_ms, metrics):
+    """Diagnostic files are optional even when the network is flapping."""
+    reason = link.reason
+    try:
+        (HOME / "status.txt").write_text(reason, "ascii")
+        if reason == "online":
+            (HOME / "startup.json").write_text(json.dumps(
+                dict(npu_ms=npu_ms, sdk_ms=link.sdk_ms, online_ms=link.online_ms)), "ascii")
+    except OSError:
+        metrics.count("link_status_write_failed")
+    return reason
+
+
 def run():
     started = time.monotonic()
     # Draw a useful first frame with only the display dependencies loaded.
@@ -96,7 +109,7 @@ def run():
         return
     metrics.mark("config_ready")
     commands = Commands(config, HOME / "seen.sqlite", now_ms())
-    link = Link(config["chat_id"])
+    link = Link(config["chat_id"], metrics=metrics)
     security_console = SecurityConsole(
         link.send,
         data_dir=HOME / "security-lan",
@@ -298,12 +311,9 @@ def run():
             if link.connected() and "query_ready" not in metrics.stages:
                 metrics.mark("query_ready")
             monitor.step(now_ms)
+            metrics.sample_resources()
             if reason != link.reason:
-                reason = link.reason
-                (HOME / "status.txt").write_text(reason, "ascii")
-                if reason == "online":
-                    (HOME / "startup.json").write_text(json.dumps(
-                        dict(npu_ms=npu_ms, sdk_ms=link.sdk_ms, online_ms=link.online_ms)), "ascii")
+                reason = report_link(link, npu_ms, metrics)
             panel = render(panel)
             if monitor._wake_started and "wake_ready" not in metrics.stages and monitor.wake_view()["state"] == "idle":
                 metrics.mark("wake_ready")
@@ -316,6 +326,7 @@ def run():
                 web.stop()
             except Exception:
                 pass
+        commands.flush_audio()
         commands.db.close()
         metrics.write(HOME / "metrics.json")
 

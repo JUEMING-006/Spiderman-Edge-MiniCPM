@@ -338,6 +338,38 @@ class EdgeTests(unittest.TestCase):
                 if name.endswith(".py"):
                     compile(z.read(name), name, "exec")
 
+    def test_rollback_must_preserve_readable_windows_pairings(self):
+        from board.edge.update import replace
+
+        def bundle(version):
+            data = BytesIO()
+            with ZipFile(data, "w") as archive:
+                archive.writestr("app.yaml", "id: spiderman_edge\n")
+                if version:
+                    archive.writestr("windows_devices.py", f'_VERSION = "{version}"\n')
+            return data.getvalue()
+
+        with TemporaryDirectory() as d:
+            apps, home = Path(d) / "apps", Path(d) / "config"
+            app = apps / "spiderman_edge"
+            app.mkdir(parents=True)
+            (app / "app.yaml").write_text("previous")
+            record = home / "security-lan/windows/win-00000001/device.json"
+            record.parent.mkdir(parents=True)
+            (home / "settings.json").write_text("{}")
+            record.write_text('{"version":"windows-device-2"}')
+            original = record.read_bytes()
+            refresh = Mock()
+            for version in (None, "windows-device-1", "unknown"):
+                with self.subTest(version=version), self.assertRaises(ValueError):
+                    replace(apps, home, bundle(version), refresh)
+            refresh.assert_not_called()
+            self.assertEqual((app / "app.yaml").read_text(), "previous")
+            self.assertFalse(list(home.glob("backup-app-*")))
+            replace(apps, home, bundle("windows-device-2"), refresh)
+            refresh.assert_called_once()
+            self.assertEqual(record.read_bytes(), original)
+
     @unittest.skipUnless(find_spec("PIL"), "Pillow needed for application icon")
     def test_code_update_rolls_back_on_menu_failure_and_preserves_settings(self):
         from board.edge.update import replace

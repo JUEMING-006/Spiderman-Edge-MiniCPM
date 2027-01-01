@@ -327,6 +327,22 @@ class SessionTests(unittest.TestCase):
         session.stop()
         self.assertTrue(session.close())
 
+    def test_voice_session_preserves_barge_in_without_changing_device_template(self):
+        template = example_config()
+        template["audio"]["micGateWhilePlaying"] = True
+        self.example.write_text(json.dumps(template), encoding="utf8")
+        session = self.session()
+        self.assertTrue(session.start())
+        try:
+            config = json.loads(session.config_path.read_bytes())
+            self.assertIs(config["audio"]["micGateWhilePlaying"], False)
+            for key in ("inputVolume", "outputVolume", "echoCancel", "micDuckWhilePlaying"):
+                self.assertEqual(template["audio"][key], config["audio"][key])
+            self.assertEqual(template, json.loads(self.example.read_bytes()))
+        finally:
+            session.stop()
+            self.assertTrue(session.close())
+
     def test_start_copies_full_template_and_creates_only_safe_audio_session(self):
         original = self.example.read_bytes()
         personal = self.home / "o5_config.json"
@@ -431,6 +447,35 @@ class SessionTests(unittest.TestCase):
         session.step()
         self.assertEqual("active", session.view()["state"])
 
+    def test_audio_stats_count_complete_numeric_reports_once_without_payloads(self):
+        session = self.session()
+        session.metrics = Metrics()
+        self.assertTrue(session.start())
+        p = session.log_path
+        header = b"12:34:56 INFO a.audio.b: hwref: stats ref_active=0% alsa_fill=40ms "
+        p.write_bytes(b"session.created\nprivate xruns=1 underruns=9 slips=1\n" + header
+                      + b"xruns=0 underruns=0 sli")
+        session.step()
+        session.step()
+        self.assertNotIn("o5_audio_reports", session.metrics.snapshot()["counters"])
+        with p.open("ab") as log:
+            log.write(b"ps=0\n" + header + b"xruns=0 underruns=3 slips=0\r\n"
+                      + header + b"xruns=1 underruns=0 slips=4\n"
+                      + header + b"xruns=0 underruns=? slips=1\n")
+        session.step()
+        session.step()
+        session.stop("private")
+        session.stop("timeout")
+        session.step()
+        self.assertTrue(session.close())
+        counters = session.metrics.snapshot()["counters"]
+        self.assertEqual(3, counters["o5_audio_reports"])
+        for key in ("xruns", "underruns", "slips"):
+            self.assertEqual(1, counters["o5_audio_reports_with_" + key])
+        self.assertEqual(1, counters["o5_stop_other"])
+        self.assertNotIn("o5_stop_timeout", counters)
+        self.assertNotIn("private", str(counters))
+
     def test_session_metrics_count_only_verified_tool_writes_and_no_payload(self):
         session = self.session()
         session.metrics = Metrics()
@@ -453,7 +498,7 @@ class SessionTests(unittest.TestCase):
         self.assertTrue(session.close())
         report = session.metrics.snapshot()
         self.assertEqual(report["counters"], {
-            "o5_requested": 1, "o5_connected": 1, "o5_released": 1,
+            "o5_requested": 1, "o5_connected": 1, "o5_released": 1, "o5_stop_manual": 1,
             "o5_tool_device_sent": 1, "o5_tool_brief_sent": 1,
         })
         self.assertEqual(report["timers"]["o5_connect"]["last_ms"], 2000)

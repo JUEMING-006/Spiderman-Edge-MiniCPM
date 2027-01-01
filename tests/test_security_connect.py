@@ -1,4 +1,5 @@
 """Real TLS and discovery on loopback. No LAN traffic, device, or remote account."""
+from concurrent.futures import ThreadPoolExecutor
 from importlib.util import find_spec
 import os
 from pathlib import Path
@@ -51,6 +52,8 @@ class ConnectTests(unittest.TestCase):
         self.console = SecurityConsole(self.cards.put, data_dir=self.root,
             wall_clock=self.service.now_ms, service_factory=lambda: self.service)
         self.addCleanup(self.console.close)
+        self.generation = 1
+        self.console.connect_generation(self.generation)
         self.console.open("om_menu")
         self.take()
 
@@ -58,7 +61,7 @@ class ConnectTests(unittest.TestCase):
         card = self.cards.get(timeout=5)
         self.assertEqual(card.message_id, "om_menu")
         self.assertTrue(card.patch)
-        self.console.mark_delivery(card, 1, "accepted", "om_menu")
+        self.console.mark_delivery(card, self.generation, "accepted", "om_menu")
         return card.view
 
     def find(self, pin=None):
@@ -66,6 +69,10 @@ class ConnectTests(unittest.TestCase):
                         port=self.service.port, timeout=.25)
 
     def test_double_click_approval_and_reconnect(self):
+        self.assertFalse(self.service.running)
+        # Even when listening, discovery must not invite a new PC before Add.
+        self.service.start()
+        self.addCleanup(self.service.stop)
         self.assertIsNone(self.find())
         self.console.handle("添加电脑")
         self.take()
@@ -108,16 +115,33 @@ class ConnectTests(unittest.TestCase):
                       events=[], limitations=[])
         agent = LanAgent(self.state, self.root / "baseline.json", runner=lambda *a: report,
                          transport=transport)
-        self.assertEqual(agent.run_once()["status"], "reported")
-        self.console.handle("立即检查", state["device_id"])
-        self.assertEqual(self.take().selected.finding, "pending")
-        self.assertEqual(agent.run_once()["status"], "command_reported")
+        other = LanAgent(second, self.root / "other-baseline.json",
+                         runner=lambda *a: dict(report, checked_at_ms=report["checked_at_ms"]-100),
+                         transport=PinnedTransport(server, pin))
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            def concurrent_status():
+                results = pool.map(lambda pc: pc.run_once(), (agent, other), timeout=10)
+                return [result["status"] for result in results]
+            self.assertEqual(concurrent_status(), ["reported", "reported"])
+            self.console.handle("立即检查", state["device_id"])
+            self.assertEqual(self.take().selected.finding, "pending")
+            self.assertEqual(concurrent_status(), ["command_reported", "heartbeat"])
+            self.console.disconnect()
+            self.generation += 1
+            self.console.connect_generation(self.generation)
+            self.assertEqual(concurrent_status(), ["heartbeat", "heartbeat"])
+        self.console.open("om_menu")
+        self.take()
+        reports = {d["device_id"]: d["last_checked_at_ms"] for d in self.service.store.list_devices()}
+        self.assertEqual(reports[state["device_id"]], report["checked_at_ms"])
+        self.assertEqual(reports[_load_state(second)["device_id"]], report["checked_at_ms"]-100)
         self.console.handle("移除电脑", state["device_id"])
         self.take()
         self.console.handle("确认移除", state["device_id"])
         self.assertEqual(self.take().rows[0].device_id, _load_state(second)["device_id"])
         with self.assertRaises(AgentRevoked):
             agent.run_once()
+        self.assertEqual(other.run_once()["status"], "heartbeat")
         self.assertFalse(self.state.exists())
         self.service.stop()
         restarted = SecurityLanService(self.root / "cam", host="127.0.0.1", port=0, secure=True)

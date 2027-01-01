@@ -179,6 +179,28 @@ class EdgeSecurityConsoleTests(unittest.TestCase):
         self.deliver()
         self.link.output.update_card.assert_called_once()
 
+    def test_empty_list_does_not_start_lan_service(self):
+        self.console.open("om_device")
+        card = self.deliver()
+        self.assertEqual(card.view.kind, "list")
+        self.assertEqual(card.view.rows, ())
+        self.assertFalse(self.service.running)
+
+    def test_center_alias_and_privacy_change_before_queued_click(self):
+        self.link.receive(message("设备安全中心"))
+        self.link.poll(self.commands, self.monitor, 1100)
+        self.assertEqual(self.deliver().view.kind, "list")
+        self.assertFalse(self.service.running)
+        card = self.link.output.send_card.call_args.args[1]
+        value = next(b["value"] for e in card["elements"] for b in e.get("actions", ())
+                     if b["value"]["command"] == "添加电脑")
+        self.assertEqual(self.link.receive_button(click(value))["type"], "info")
+        self.monitor._private_latch = True
+        self.link.poll(self.commands, self.monitor, 1100)
+        self.assertIsNone(self.console.binding_for_generation(0))
+        self.assertIsNone(self.console._pairing)
+        self.read.assert_not_called()
+
     def test_bound_card_opens_pairing_without_camera_or_model(self):
         self.link.receive(message("设备安全"))
         self.link.poll(self.commands, self.monitor, 1100)
@@ -198,6 +220,7 @@ class EdgeSecurityConsoleTests(unittest.TestCase):
         self.link.poll(self.commands, self.monitor, 1100)
         pairing = self.deliver()
         self.assertEqual(pairing.view.kind, "pairing")
+        self.assertTrue(self.service.running)
         self.assertEqual(self.link.output.update_card.call_count, 1)
         self.read.assert_not_called()
         self.assertIsNone(self.monitor.watch)

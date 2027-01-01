@@ -86,7 +86,8 @@ class SecurityConsoleTests(unittest.TestCase):
         report = _report(1234)
         report.update(events=[], limitations=["baseline_missing"],
                       summary=dict(normal=True, events=0, warning=0, critical=0, unknown=0))
-        row, = self.console._device_rows([dict(device_id="pc-0123abcd", last_report=report)])
+        row, = self.console._list_view(legacy_devices=[
+            dict(device_id="pc-0123abcd", last_report=report)]).rows
         self.assertEqual(row.finding, "unknown")
         self.assertIn("端口基线", row.note)
 
@@ -94,10 +95,11 @@ class SecurityConsoleTests(unittest.TestCase):
         self.console.open()
         first = self.deliver()
         self.assertEqual(first.view.kind, "list")
-        self.assertTrue(self.service.running)
+        self.assertFalse(self.service.running)
 
         self.console.handle("添加电脑", now=1)
         pairing = self.deliver()
+        self.assertTrue(self.service.running)
         self.assertEqual(pairing.view.kind, "pairing")
         self.assertNotIn(self.console._pairing[0], repr(pairing))
 
@@ -215,7 +217,14 @@ class SecurityConsoleTests(unittest.TestCase):
                 remote_ip="127.0.0.1",
             )
 
+    def enroll_reporting_pc(self):
+        store = self.service.store
+        store.enroll(store.create_pairing()["code"], label="测试电脑",
+                     agent_version="lan-agent-v1", capabilities=["security.check"],
+                     remote_ip="127.0.0.1")
+
     def test_disconnect_drops_queued_jobs_before_reconnecting(self):
+        self.enroll_reporting_pc()
         started = threading.Event()
         release = threading.Event()
         original = self.console._ensure_service
@@ -347,6 +356,7 @@ class SecurityConsoleTests(unittest.TestCase):
                 enrolled["device_id"]) == [])
 
     def test_close_stops_service_after_a_blocked_refresh_returns(self):
+        self.enroll_reporting_pc()
         started = threading.Event()
         release = threading.Event()
 
@@ -366,6 +376,7 @@ class SecurityConsoleTests(unittest.TestCase):
                 self.running = False
 
         service = BlockingService()
+        service.store = self.service.store
         self.console._service = service
         self.console.open()
         self.assertTrue(started.wait(3.0))

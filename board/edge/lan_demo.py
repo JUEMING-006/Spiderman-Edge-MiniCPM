@@ -187,6 +187,19 @@ class LanDemo:
                         or "Transfer-Encoding" in self.headers
                         or not self.path.startswith(demo.path)):
                     self.reply(403)
+                    # A client can send headers and body in separate writes.
+                    # Closing with unread bytes can reset TCP before the peer
+                    # reads the 403. Never reuse the connection or wait on an
+                    # unbounded/ambiguous body. This runs on the HTTP worker.
+                    if (len(size) <= 4 and size.isascii() and size.isdecimal()
+                            and 0 < int(size) <= 8236
+                            and len(self.headers.get_all("Content-Length", [])) == 1
+                            and "Transfer-Encoding" not in self.headers):
+                        try:
+                            self.connection.settimeout(0.05)
+                            self.rfile.read1(int(size))
+                        except OSError:
+                            pass
                     return
                 body = (self.rfile.read(int(size))
                         if op in ("pcm", "volume", "record/start", "quality") else b"")
